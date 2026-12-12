@@ -8,6 +8,45 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const view = $('#view');
 let toastT;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
+// 원고 칸은 내용만큼 늘어난다(칸 안에서 따로 스크롤하지 않게)
+function autosize(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight + 2, 240)}px`; }
+
+// 설정집 상세: 저장 형식(JSON)을 그대로 보여 주지 않고 읽기 좋게 바꾼다
+const HIDE_KEYS = new Set(['id', 'rev', 'schemaVersion', 'ai_filled', 'slot', 'portrait', 'canon']);
+const LABEL = { role: '역할', when: '시점', ep_range: '회차', participants: '등장', place: '장소', effects: '결과', reveals: '드러나는 것', a: '인물 A', b: '인물 B', public: '공개 여부', since: '시작', changes: '변화', allies: '동맹', enemies: '적', traits: '특징', threat: '위협 등급', habitat: '서식지', visual: '고정 외형', genre: '장르', status: '상태', affiliation: '소속', address: '호칭', banned_words: '쓰지 않는 말', order: '순서', t: '시각', alive: '생존', death_ep: '사망 회차', awaken_rule: '각성 규칙', planted_ep: '심은 회차', resolved_ep: '회수 회차', owner: '주인', effect: '효과' };
+const VAL = { protagonist: '주인공', supporting: '조연', antagonist: '적대자', ruling: '지배 세력', ally: '아군', enemy: '적', neutral: '중립', org: '조직', awakening: '각성', internal_energy: '내공', magic: '마법', hunter: '헌터물', wuxia: '무협', history: '역사물', fantasy: '판타지', modern: '현대', historical: '역사' };
+const isBlank = (v) => v === '' || v === null || v === undefined || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some((x) => !isBlank(x)));
+function nameIndex(b) {
+  const m = new Map();
+  for (const k of ['character', 'faction', 'system', 'monster', 'thread', 'event']) for (const x of b?.[k] || []) m.set(x.id, x.name || x.title);
+  for (const p of b?.world?.places || []) m.set(p.id, p.name);
+  return m;
+}
+function showValue(v, names) {
+  const one = (x) => {
+    if (typeof x === 'boolean') return x ? '예' : '아니오';
+    if (typeof x === 'number') return String(x);
+    if (typeof x === 'string') return esc(names.get(x) || VAL[x] || x);
+    if (Array.isArray(x)) {
+      const items = x.filter((y) => !isBlank(y));
+      if (items.every((y) => typeof y !== 'object')) return items.map(one).join(', ');
+      return `<ul class="vlist">${items.map((y) => `<li>${one(y)}</li>`).join('')}</ul>`;
+    }
+    if (x && typeof x === 'object') {
+      if ('value' in x && Object.keys(x).length === 1) return one(x.value);
+      if ('rank' in x && 'name' in x) return `${esc(x.rank)}. ${esc(x.name)}`;
+      if ('text' in x) {
+        const extra = Object.entries(x).filter(([k, y]) => !['text', 'id'].includes(k) && !isBlank(y) && y !== false).map(([k, y]) => (k === 'hard' ? '절대 규칙' : `${esc(LABEL[k] || KO[k] || k)}: ${one(y)}`));
+        return `${esc(x.text)}${extra.length ? ` <span class="muted">(${extra.join(' · ')})</span>` : ''}`;
+      }
+      const rows = Object.entries(x).filter(([k, y]) => !HIDE_KEYS.has(k) && !isBlank(y));
+      return `<dl class="kvlist sub">${rows.map(([k, y]) => `<dt>${esc(LABEL[k] || KO[k] || k)}</dt><dd>${one(y)}</dd>`).join('')}</dl>`;
+    }
+    return '';
+  };
+  return one(v);
+}
+
 const errText = (e) => (e?.details?.length ? `${e.message}: ${e.details.slice(0, 3).join(' / ')}` : e?.message || String(e));
 
 const GENRES = [{ id: 'fantasy', n: '판타지', d: '마법·종족·왕국', c: '--g-fantasy' }, { id: 'hunter', n: '헌터물', d: '게이트·각성·등급', c: '--g-hunter' }, { id: 'wuxia', n: '무협', d: '문파·경지·강호', c: '--g-wuxia' }, { id: 'history', n: '역사물', d: '시대·신분·고증', c: '--g-history' }];
@@ -79,14 +118,24 @@ async function startJob(method, path, body) {
 function ask(message) {
   return new Promise((resolve) => {
     const d = document.createElement('div');
-    d.className = 'banner';
-    d.style.cssText = 'position:fixed;left:50%;top:20px;transform:translateX(-50%);z-index:60;max-width:560px';
+    d.className = 'banner askbox';
+    d.setAttribute('role', 'alertdialog');
+    d.setAttribute('aria-modal', 'true');
+    d.setAttribute('aria-label', '확인');
     d.innerHTML = `<span>${esc(message)}</span><button class="btn sm primary" data-yes>계속</button><button class="btn sm" data-no>그만두기</button>`;
     document.body.appendChild(d);
+    const back = document.activeElement;
     d.querySelector('[data-yes]').focus();
+    const done = (v) => { d.remove(); document.removeEventListener('keydown', key, true); back?.focus?.(); resolve(v); };
+    // Esc는 그만두기, Tab은 확인창 안에서만 돈다
+    const key = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
+      if (ev.key === 'Tab') { const b = [...d.querySelectorAll('button')]; const i = b.indexOf(document.activeElement); ev.preventDefault(); b[(i + (ev.shiftKey ? b.length - 1 : 1)) % b.length].focus(); }
+    };
+    document.addEventListener('keydown', key, true);
     d.addEventListener('click', (ev) => {
-      if (ev.target.closest('[data-yes]')) { d.remove(); resolve(true); }
-      if (ev.target.closest('[data-no]')) { d.remove(); resolve(false); }
+      if (ev.target.closest('[data-yes]')) done(true);
+      if (ev.target.closest('[data-no]')) done(false);
     });
   });
 }
@@ -167,11 +216,14 @@ function qOf(qid) {
 
 function drawWizard() {
   const { v } = ui.wz;
+  const allQ = v.steps.flatMap((s) => s.questions);
+  const nDone = allQ.filter((q) => q.status !== 'open').length;
+  const wide = matchMedia('(min-width:1200px)').matches;
   const left = `<div><b>진행률 ${v.progress.pct}%</b><div class="prog"><i style="width:${v.progress.pct}%"></i></div>${v.canStart ? '<span class="pill ok">✓ 집필 시작 가능</span>' : '<span class="muted small">필수 문항을 채우면 집필을 시작할 수 있어요</span>'}</div>
-    ${v.steps.filter((s) => s.questions.length).map((s) => `<div style="margin-top:8px"><div class="muted small">${s.id} ${esc(s.label)}</div>${s.questions.map((q) => `<button type="button" class="step ${q.qid === ui.wz.cur ? 'now' : ''}" data-act="pickQ" data-qid="${esc(q.qid)}"><span class="mk" aria-hidden="true">${q.qid === ui.wz.cur ? '●' : STATUS_MARK[q.status]}</span><span>${esc(q.label)}</span>${q.required ? '<em>필수</em>' : ''}${q.status === 'auto' ? '<em class="ai">AI</em>' : ''}${q.needsReview ? '<em class="ai">재검토</em>' : ''}</button>`).join('')}</div>`).join('')}`;
+    <details class="qlist" ${wide || ui.wz.listOpen ? 'open' : ''}><summary>문항 목록 · ${allQ.length}개 중 ${nDone}개 지남</summary>${v.steps.filter((s) => s.questions.length).map((s) => `<div style="margin-top:8px"><div class="muted small">${s.id} ${esc(s.label)}</div>${s.questions.map((q) => `<button type="button" class="step ${q.qid === ui.wz.cur ? 'now' : ''}" data-act="pickQ" data-qid="${esc(q.qid)}"><span class="mk" aria-hidden="true">${q.qid === ui.wz.cur ? '●' : STATUS_MARK[q.status]}</span><span>${esc(q.label)}</span>${q.required ? '<em>필수</em>' : ''}${q.status === 'auto' ? '<em class="ai">AI</em>' : ''}${q.needsReview ? '<em class="ai">재검토</em>' : ''}</button>`).join('')}</div>`).join('')}</details>`;
   const done = v.steps.flatMap((s) => s.questions).filter((q) => q.status === 'confirmed' || q.status === 'auto');
   const right = `<h3 style="font-size:14px;margin-bottom:8px">확정된 설정 ${done.length}개</h3>${done.map((q) => `<div class="sum ${q.status === 'auto' ? 'aifill' : ''}"><h4>${esc(q.label)}${q.status === 'auto' ? '<span class="tag">AI 임의 설정</span>' : ''}${q.needsReview ? '<span class="tag rev">재검토 필요</span>' : ''}</h4><p>${esc(q.summary)}</p>${q.input === 'setup' ? '' : `<div class="tools"><button class="btn sm ghost" data-act="pickQ" data-qid="${esc(q.qid)}">수정</button><button class="btn sm ghost" data-act="undoAsk" data-qid="${esc(q.qid)}">되돌리기</button></div>`}${ui.wz.undoAsk === q.qid ? `<p class="small" style="margin-top:6px">이 설정을 참고한 뒤 문항도 같이 되돌릴까요?</p><div class="tools"><button class="btn sm" data-act="undo" data-qid="${esc(q.qid)}" data-cascade="0">이것만</button><button class="btn sm" data-act="undo" data-qid="${esc(q.qid)}" data-cascade="1">같이</button></div>` : ''}</div>`).join('') || '<div class="sum slot">아직 없어요</div>'}`;
-  view.innerHTML = `<div style="margin-top:12px" class="stack">${mockBanner()}<div class="wiz"><aside class="col steps" aria-label="문항 목록">${left}</aside><main class="col" style="background:transparent;padding:0">${wizardMain()}</main><aside class="col" aria-label="확정된 설정">${right}</aside></div></div>`;
+  view.innerHTML = `<div style="margin-top:12px" class="stack"><h1 class="sr">위저드</h1>${mockBanner()}<div class="wiz"><aside class="col steps" aria-label="문항 목록">${left}</aside><section class="col" style="background:transparent;padding:0" aria-label="지금 문항">${wizardMain()}</section><aside class="col" aria-label="확정된 설정">${right}</aside></div></div>`;
 }
 
 function wizardMain() {
@@ -196,7 +248,7 @@ function wizardMain() {
     body = `<div class="card empty"><p>${q.status === 'open' ? 'AI에게 후보를 받아 볼까요?' : '지금 값을 고치거나 새 후보를 받을 수 있어요.'}</p><p class="muted small">${inBatch && n > 1 ? `이 단계의 문항 ${n}개 후보를 한 번에 받아요(AI 1회 호출).` : 'AI를 1회 부릅니다.'}</p><div class="actions"><button class="btn primary" data-act="propose" data-batch="${inBatch ? 1 : 0}">후보 받기</button><button class="btn" data-act="ownWrite">직접 쓰기</button></div></div>`;
   } else {
     const cards = candSet.candidates.map((c, i) => `<article class="cand ${c.merged ? 'merged' : ''}"><header><label class="ck"><input type="checkbox" data-act="check" data-i="${i}" ${ui.wz.checks.includes(i) ? 'checked' : ''}> <span class="small">합치기</span></label><span class="letter">${c.merged ? '합친 안' : 'ABCD'[i]}${candSet.recommend === i ? ' · 추천' : ''}</span></header><h4>${esc(c.title)}</h4><p>${esc(c.desc)}</p>${c.risk ? `<p class="risk">위험: ${esc(c.risk)}</p>` : ''}<footer><button class="btn sm primary" data-act="pickCand" data-i="${i}">이걸로 확정</button><button class="btn sm ghost" data-act="editCand" data-i="${i}">고쳐쓰기</button></footer></article>`).join('');
-    body = `<div class="cands">${cards}<article class="cand own" data-act="ownWrite"><header><span class="letter">+</span></header><h4>직접 쓰기</h4><p class="risk">후보 대신 내가 적습니다.</p></article></div>
+    body = `<div class="cands">${cards}<button type="button" class="cand own" data-act="ownWrite"><span class="letter">+</span><h4>직접 쓰기</h4><span class="risk">후보 대신 내가 적어요.</span></button></div>
       <div class="actions"><button class="btn" data-act="merge" ${ui.wz.checks.length >= 2 ? '' : 'disabled'}>선택한 것 합치기</button>
       <input type="text" id="wzHint" placeholder="다시 제안할 방향(예: 더 어둡게)" style="flex:1;min-width:180px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--card)">
       <button class="btn" data-act="regen">다시 제안 ↻</button>${cache?.prev ? `<button class="btn sm ghost" data-act="togglePrev">${ui.wz.showPrev ? '새 후보 보기' : '이전 후보 보기'}</button>` : ''}</div>`;
@@ -244,6 +296,7 @@ async function wizardConfirm(value, opts = {}) {
 
 // ---------- 집필 ----------
 async function screenWrite(epId) {
+  if (ui.wr?.dirty) { clearTimeout(saveT); await saveNow(); }
   const seq = navSeq;
   const { episodes } = await api('GET', `/works/${ui.w}/episodes`);
   if (stale(seq)) return;
@@ -266,19 +319,20 @@ function sceneOf(id) { return ui.wr.e.scenes.find((s) => s.id === id); }
 
 function drawWrite() {
   const { e, episodes } = ui.wr;
-  const left = `<div class="tree pane" style="padding:12px"><h3>회차</h3><ul>${episodes.map((x) => `<li><button type="button" data-act="openEp" data-ep="${esc(x.id)}" ${x.id === e.id ? 'aria-current="true"' : ''}><span aria-hidden="true">${x.status === 'done' ? '✓' : '●'}</span><span>${esc(x.title)}</span></button></li>`).join('')}</ul>
+  const left = `<div class="tree pane ${ui.wr.treeOpen ? 'open' : ''}" id="tree" style="padding:12px"><div class="row only-narrow"><b class="grow">회차·장면</b><button type="button" class="btn sm ghost" data-act="toggleTree" aria-label="회차·장면 목록 닫기">닫기 ✕</button></div><h2>회차</h2><ul>${episodes.map((x) => `<li><button type="button" data-act="openEp" data-ep="${esc(x.id)}" ${x.id === e.id ? 'aria-current="true"' : ''}><span aria-hidden="true">${x.status === 'done' ? '✓' : '●'}</span><span>${esc(x.title)}</span></button></li>`).join('')}</ul>
     <div class="actions" style="margin-top:6px"><button class="btn sm" data-act="newEpisode">새 회차</button></div>
-    <h3>장면</h3><ul>${e.scenes.map((s, i) => `<li><button type="button" data-act="focusScene" data-id="${esc(s.id)}" ${s.id === ui.wr.focus ? 'aria-current="true"' : ''}><span>${i + 1}. ${esc(s.meta?.goal || s.id)}</span><span class="cnt">${(s.text || '').replace(/\s/g, '').length}</span></button></li>`).join('')}</ul>
+    <h2>장면</h2><ul>${e.scenes.map((s, i) => `<li><button type="button" data-act="focusScene" data-id="${esc(s.id)}" ${s.id === ui.wr.focus ? 'aria-current="true"' : ''}><span>${i + 1}. ${esc(s.meta?.goal || s.id)}</span><span class="cnt">${(s.text || '').replace(/\s/g, '').length.toLocaleString()}</span></button></li>`).join('')}</ul>
     <div class="actions" style="margin-top:6px"><button class="btn sm" data-act="newScene">새 장면</button><button class="btn sm ghost" data-act="summarizeEp">회차 요약</button></div>
     ${ui.wr.sumJob ? jobBox(ui.wr.sumJob, '회차 요약 중') : ''}${ui.wr.sumDraft ? `<div class="draft"><b>회차 요약 제안</b><textarea id="sumText" rows="6" style="width:100%">${esc(ui.wr.sumDraft.text)}</textarea><div class="actions"><button class="btn sm primary" data-act="acceptSummary">기억에 저장</button><button class="btn sm ghost" data-act="dropSummary">버리기</button></div></div>` : ''}</div>`;
-  const editor = `<div class="pane editor"><div class="ed-head"><input type="text" id="epTitle" value="${esc(e.title)}" aria-label="회차 제목" style="font-weight:700;border:0;background:transparent;font-size:15px;min-width:0;flex:1"><span class="muted small" id="saveState">저장됨</span></div>
-    <div class="editor-scroll">${e.scenes.length ? e.scenes.map((s, i) => `<section class="scene ${s.id === ui.wr.focus ? 'focus' : ''}" data-scene="${esc(s.id)}"><header><b>${i + 1}. 장면</b><span class="muted small">${esc(s.id)}</span>${s.meta?.ai?.drafts ? `<span class="chip">AI 초안 ${s.meta.ai.accepted?.length || 0}회 반영</span>` : ''}${s.meta?.hook_type ? `<span class="chip">훅: ${esc(s.meta.hook_type)}</span>` : ''}</header>
+  const editor = `<div class="pane editor"><div class="ed-head"><button type="button" class="btn sm only-narrow" data-act="toggleTree" aria-controls="tree" aria-expanded="${!!ui.wr.treeOpen}">회차·장면 ${ui.wr.treeOpen ? '▴' : '▾'}</button><input type="text" id="epTitle" value="${esc(e.title)}" aria-label="회차 제목" style="font-weight:700;border:0;background:transparent;font-size:15px;min-width:0;flex:1"><span class="muted small" id="saveState">저장됨</span></div>
+    <div class="editor-scroll">${e.scenes.length ? e.scenes.map((s, i) => `<section class="scene ${s.id === ui.wr.focus ? 'focus' : ''}" data-scene="${esc(s.id)}"><header><b>${i + 1}. 장면</b>${s.meta?.ai?.drafts ? `<span class="chip">AI 초안 ${s.meta.ai.accepted?.length || 0}회 반영</span>` : ''}${s.meta?.hook_type ? `<span class="chip">훅: ${esc(s.meta.hook_type)}</span>` : ''}</header>
       <div class="meta"><input type="text" data-meta="goal" data-id="${esc(s.id)}" value="${esc(s.meta?.goal || '')}" placeholder="장면 목적 (예: 석비의 글자를 확인한다)"><textarea rows="2" data-meta="beats" data-id="${esc(s.id)}" placeholder="비트: 한 줄에 하나 (누가, 무엇을, 어떻게 끝나는지)">${esc(s.meta?.beats || '')}</textarea></div>
       <textarea class="ms" data-text="${esc(s.id)}" spellcheck="false" aria-label="${i + 1}번 장면 본문" placeholder="여기에 직접 쓰거나, 오른쪽 '함께 쓰기'에서 Claude에게 초안을 받아 보세요">${esc(s.text)}</textarea></section>`).join('') : '<div class="card empty"><p>장면이 없어요.</p><button class="btn primary" data-act="newScene">첫 장면 추가</button></div>'}</div>
-    <div class="ed-foot"><span id="cnt">${e.scenes.reduce((n, s) => n + (s.text || '').replace(/\s/g, '').length, 0).toLocaleString()}자</span><span>회차 rev ${e.rev}</span><span class="grow"></span><span class="muted">AI 초안은 받아들일 때만 원고에 들어가요</span></div></div>`;
+    <div class="ed-foot"><span id="cnt" title="공백을 뺀 글자 수">${e.scenes.reduce((n, s) => n + (s.text || '').replace(/\s/g, '').length, 0).toLocaleString()}자(공백 제외)</span><span class="grow"></span><span class="muted">AI 초안은 받아들일 때만 원고에 들어가요</span></div></div>`;
   const tabs = [['co', '함께 쓰기'], ['mem', '기억'], ['img', '그림']];
   const right = `<div class="pane rec"><div class="rec-head"><div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button type="button" role="tab" data-act="tab" data-tab="${k}" aria-selected="${ui.wr.tab === k}">${n}</button>`).join('')}</div></div><div class="rec-body" id="recBody">${ui.wr.tab === 'co' ? coPanel() : ui.wr.tab === 'mem' ? memPanel() : imgPanel()}</div></div>`;
-  view.innerHTML = `<div style="margin-top:12px" class="stack">${mockBanner()}<div class="write3">${left}${editor}${right}</div></div>`;
+  view.innerHTML = `<div style="margin-top:12px" class="stack"><h1 class="sr">집필 · ${esc(e.title)}</h1>${mockBanner()}<div class="write3">${left}${editor}${right}</div></div>`;
+  for (const ta of $$('textarea.ms')) autosize(ta);
   if (ui.wr.tab === 'img') hydrateImages();
 }
 
@@ -326,9 +380,9 @@ function memPanel() {
   const pending = (b.candidates || []).filter((c) => c.status === 'pending');
   return `<div class="stack">
     <div class="card rcard"><b>마지막 기억 장부</b>${m.ledgers?.[0] ? `<p class="muted small">${esc(m.ledgers[0].at?.slice(0, 16).replace('T', ' '))} · ${esc(MODE_KO[m.ledgers[0].mode] || m.ledgers[0].mode)}</p>${ledgerHtml(m.ledgers[0])}` : '<p class="muted small">아직 AI를 부르지 않았어요.</p>'}</div>
-    <div class="card rcard"><b>꼭 기억할 것 (고정 기억)</b><p class="muted small">매 호출의 맨 앞에 들어가요. 한 줄에 하나.</p><textarea id="pinNotes" rows="4" style="width:100%">${esc((m.pins?.notes || []).join('\n'))}</textarea>
+    <div class="card rcard"><b>꼭 기억할 것 (고정 기억)</b><p class="muted small">매 호출의 맨 앞에 들어가요. 한 줄에 하나.</p><textarea id="pinNotes" rows="4" style="width:100%" aria-label="꼭 기억할 것, 한 줄에 하나">${esc((m.pins?.notes || []).join('\n'))}</textarea>
       <div class="small">고정 카드: ${(m.pins?.cards || []).map((id) => { const c = cards.find((x) => x.id === id); return `<span class="chip">${esc(c?.name || id)} <button class="pillbtn" data-act="unpin" data-id="${esc(id)}" aria-label="고정 해제">×</button></span>`; }).join(' ') || '없음'}</div>
-      <div class="row"><select id="pinCard"><option value="">카드 고정 추가…</option>${cards.filter((c) => !(m.pins?.cards || []).includes(c.id)).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button class="btn sm primary" data-act="savePins">저장</button></div></div>
+      <div class="row"><select id="pinCard" aria-label="고정할 카드"><option value="">카드 고정 추가…</option>${cards.filter((c) => !(m.pins?.cards || []).includes(c.id)).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button class="btn sm primary" data-act="savePins">저장</button></div></div>
     <div class="card rcard"><b>문체 가이드</b><div class="formgrid"><div><label for="stPov">시점</label><select id="stPov"><option value="">미정</option>${[['first', '1인칭'], ['third_limited', '3인칭 제한'], ['omniscient', '전지']].map(([v, l]) => `<option value="${v}" ${style.pov === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label for="stRules">문체 규칙 <span class="hint">한 줄에 하나</span></label><textarea id="stRules" rows="3">${esc((style.rules || []).join('\n'))}</textarea></div>
       <div><label for="stSample">작가 샘플 문단 <span class="hint">내가 쓴 글 1~3개, 빈 줄 두 개로 구분</span></label><textarea id="stSample" rows="5">${esc((style.samples || []).join('\n\n\n'))}</textarea></div>
@@ -431,7 +485,8 @@ async function runDraft(extraReq) {
   const body = { ep: w.ep, sceneId: w.focus, mode: w.mode, request: [w.request, extraReq].filter(Boolean).join(' / '), length: w.length };
   if (w.mode === 'polish') {
     if (!w.sel || w.sel.id !== w.focus || w.sel.end <= w.sel.start) { w.err = '다듬을 부분을 먼저 선택해 주세요'; setRec(coPanel); return; }
-    body.selection = { start: w.sel.start, end: w.sel.end };
+    // 고른 글도 함께 보낸다. 기다리는 사이 본문을 고쳐도 서버가 제자리를 다시 찾는다
+    body.selection = { start: w.sel.start, end: w.sel.end, text: (sceneOf(w.focus)?.text || '').slice(w.sel.start, w.sel.end) };
   }
   try {
     const j = await startJob('POST', `/works/${ui.w}/write/draft`, body);
@@ -453,6 +508,7 @@ async function runDraft(extraReq) {
 async function acceptDraft(prose, mode, selection, memory) {
   const w = ui.wr;
   try {
+    await saveNow(); // 방금 친 글이 아직 저장 전이면 먼저 저장한다(안 하면 받아들인 뒤 다시 불러오며 사라진다)
     const r = await api('POST', `/works/${ui.w}/write/accept`, { ep: w.ep, sceneId: w.focus, mode, prose, memory, selection, provider: w.draft?.provider });
     const u = r.updates;
     w.acceptNote = [u.summary ? '장면 요약' : '', u.characters.length ? `등장 ${u.characters.length}명` : '', u.states ? `상태 변화 ${u.states}건` : '', u.threadsPlanted.length ? `떡밥 ${u.threadsPlanted.length}개 심음` : '', u.threadsResolved.length ? `떡밥 ${u.threadsResolved.length}개 회수` : '', u.candidates.length ? `새 설정 후보 ${u.candidates.length}개` : ''].filter(Boolean).join(' · ') || '원고에 넣었어요';
@@ -495,16 +551,16 @@ function drawBible() {
   const items = bibItems(cat);
   const sel = items.find((x) => x.id === ui.bib.sel) || items[0];
   const editable = sel && kindOf(sel.id) && cat !== 'place';
-  const fields = sel ? Object.entries(sel).filter(([k, v]) => !['id', 'rev', 'schemaVersion', 'ai_filled', 'slot', 'portrait'].includes(k) && v !== '' && v !== null && !(Array.isArray(v) && !v.length) && !(typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)) : [];
-  const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 1).replace(/[{}"[\]]/g, '').trim());
+  const fields = sel ? Object.entries(sel).filter(([k, v]) => !HIDE_KEYS.has(k) && !isBlank(v)) : [];
+  const show = (v) => showValue(v, nameIndex(ui.bib.b));
   view.innerHTML = `<div style="margin-top:12px"><h1 class="title">설정집</h1><div class="lib">
-    <aside class="col cats-col"><div class="cats">${BIB_CATS.map(([k, n]) => `<button type="button" data-act="bibCat" data-c="${k}" aria-pressed="${cat === k}"><span>${n}</span><span class="muted">${bibItems(k).length}</span></button>`).join('')}</div>
-      <div class="stack" style="margin-top:12px"><b class="small">새 카드</b><select id="newKind"><option value="monster">몬스터</option><option value="character">인물</option><option value="faction">세력</option></select><input type="text" id="newName" placeholder="이름" style="border:1px solid var(--line);border-radius:6px;padding:5px 8px;background:var(--card)"><button class="btn sm" data-act="newCard">만들기</button></div></aside>
-    <main><div class="lgrid">${items.map((x) => `<button type="button" class="card lc ${x.ai_filled?.length ? 'aifill' : ''}" data-act="bibSel" data-id="${esc(x.id)}" aria-pressed="${sel?.id === x.id}"><b>${esc(x.name || x.title || x.type || x.id)}${x.ai_filled?.length ? ' <span class="tag">AI 임의 설정</span>' : ''}</b><span class="small">${esc(String(x.goal || x.lack || x.premise || x.note || x.desire?.want || x.source || x.a_to_b || '').slice(0, 80))}</span><small>${esc(x.id)}</small></button>`).join('') || '<div class="card empty">아직 없어요. 위저드나 집필 중 새 설정 후보에서 생겨요.</div>'}</div></main>
-    <aside class="col" id="bibDet">${sel ? `<div class="det"><h2 style="font-size:16px">${esc(sel.name || sel.title || sel.id)}</h2>${sel.portrait ? `<img class="portrait" alt="대표 이미지" data-img="${esc(sel.portrait)}">` : ''}
+    <aside class="col cats-col" aria-label="분류"><div class="cats">${BIB_CATS.map(([k, n]) => `<button type="button" data-act="bibCat" data-c="${k}" aria-pressed="${cat === k}"><span>${n}</span><span class="muted">${bibItems(k).length}</span></button>`).join('')}</div>
+      <div class="stack newcard" style="margin-top:12px"><b class="small" id="newCardLab">새 카드</b><select id="newKind" aria-labelledby="newCardLab"><option value="monster">몬스터</option><option value="character">인물</option><option value="faction">세력</option></select><input type="text" id="newName" placeholder="이름" aria-label="새 카드 이름"><button class="btn sm" data-act="newCard">만들기</button></div></aside>
+    <section aria-label="카드 목록"><div class="lgrid">${items.map((x) => `<button type="button" class="card lc ${x.ai_filled?.length ? 'aifill' : ''}" data-act="bibSel" data-id="${esc(x.id)}" aria-pressed="${sel?.id === x.id}"><b>${esc(x.name || x.title || x.type || x.id)}${x.ai_filled?.length ? ' <span class="tag">AI 임의 설정</span>' : ''}</b><span class="small">${esc(String(x.goal || x.lack || x.premise || x.note || x.desire?.want || x.source || x.a_to_b || '').slice(0, 80))}</span></button>`).join('') || '<div class="card empty">아직 없어요. 위저드나 집필 중 새 설정 후보에서 생겨요.</div>'}</div></section>
+    <aside class="col" id="bibDet" aria-label="카드 상세">${sel ? `<div class="det"><h2 style="font-size:16px">${esc(sel.name || sel.title || sel.id)}</h2>${sel.portrait ? `<img class="portrait" alt="대표 이미지" data-img="${esc(sel.portrait)}">` : ''}
       ${sel.ai_filled?.length ? `<div class="sum aifill"><span class="tag">AI 임의 설정</span><p class="small">AI가 알아서 채운 항목: ${esc(sel.ai_filled.join(', '))}</p>${editable ? `<button class="btn sm" data-act="clearAi" data-id="${esc(sel.id)}">내용 확인하고 확정</button>` : ''}</div>` : ''}
-      <dl class="kvlist">${fields.map(([k, v]) => `<dt>${esc(KO[k] || k)}</dt><dd>${esc(show(v))}</dd>`).join('')}</dl>
-      ${editable ? `<details><summary class="small">고치기</summary><div class="formgrid" id="bibEdit">${['name', 'visual', 'appearance_hook', 'note', 'goal', 'lack', 'premise', 'threat', 'habitat'].filter((k) => k in sel || ['visual', 'note'].includes(k)).map((k) => `<div><label for="be-${k}">${esc(KO[k] || { visual: '고정 외형(그림용)', threat: '위협 등급', habitat: '서식지' }[k] || k)}</label><textarea id="be-${k}" data-field="${k}" rows="2">${esc(typeof sel[k] === 'string' ? sel[k] : '')}</textarea></div>`).join('')}<button class="btn sm primary" data-act="saveCard" data-id="${esc(sel.id)}" data-rev="${sel.rev ?? ''}">저장</button></div></details>` : ''}</div>` : ''}</aside></div></div>`;
+      <dl class="kvlist">${fields.map(([k, v]) => `<dt>${esc(LABEL[k] || KO[k] || k)}</dt><dd>${show(v)}</dd>`).join('')}</dl>
+      ${editable ? `<details><summary class="small">고치기</summary><div class="formgrid" id="bibEdit">${['name', 'visual', 'appearance_hook', 'note', 'goal', 'lack', 'premise', 'threat', 'habitat'].filter((k) => k in sel || ['visual', 'note'].includes(k)).map((k) => `<div><label for="be-${k}">${esc(KO[k] || { visual: '고정 외형(그림용)', threat: '위협 등급', habitat: '서식지' }[k] || k)}</label><textarea id="be-${k}" data-field="${k}" data-orig="${esc(typeof sel[k] === 'string' ? sel[k] : '')}" rows="2">${esc(typeof sel[k] === 'string' ? sel[k] : '')}</textarea></div>`).join('')}<button class="btn sm primary" data-act="saveCard" data-id="${esc(sel.id)}" data-rev="${sel.rev ?? ''}">저장</button></div></details>` : ''}</div>` : ''}</aside></div></div>`;
   for (const img of $$('img[data-img]')) imageUrl(ui.w, img.dataset.img).then((u) => { img.src = u; }).catch(() => {});
 }
 
@@ -530,7 +586,7 @@ async function screenSettings() {
       <label for="stCap">시간당 호출 상한 <span class="hint">넘으면 확인을 받아요</span></label><input type="number" id="stCap" min="1" max="200" value="${s.hourlyCap}" style="border:1px solid var(--line);border-radius:8px;padding:5px 8px;background:var(--card)">
       <label for="stBudget">집필 기억 예산 <span class="hint">글자 수, 클수록 덜 잊지만 한도를 더 써요</span></label><input type="number" id="stBudget" min="5000" max="200000" step="5000" value="${s.memoryBudget || 60000}" style="border:1px solid var(--line);border-radius:8px;padding:5px 8px;background:var(--card)">
     </div><p class="muted small">그림은 ChatGPT 사용 한도를 글보다 3~5배 빨리 써요(Codex 문서 기준). 구독 사용량 자체는 앱에서 볼 수 없어요.</p><div class="actions"><button class="btn primary" data-act="saveSettings">저장</button></div></div>
-    <div class="card aic"><h2 style="font-size:15px">시험용 모의 상태</h2><p class="muted small">모의 AI를 쓸 때 오류 화면을 확인하는 장치예요.</p><select id="stMock">${[['ok', '정상'], ['limit', '사용 한도 도달'], ['login', '로그인 만료'], ['badjson', '형식이 깨진 응답'], ['slow', '느린 응답']].map(([v, l]) => `<option value="${v}" ${s.mockMode === v ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="btn sm" data-act="saveMock">적용</button></div></div>`;
+    <div class="card aic"><h2 style="font-size:15px">시험용 모의 상태</h2><p class="muted small">모의 AI를 쓸 때 오류 화면을 확인하는 장치예요.</p><select id="stMock" aria-label="모의 상태">${[['ok', '정상'], ['limit', '사용 한도 도달'], ['login', '로그인 만료'], ['badjson', '형식이 깨진 응답'], ['slow', '느린 응답']].map(([v, l]) => `<option value="${v}" ${s.mockMode === v ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="btn sm" data-act="saveMock">적용</button></div></div>`;
 }
 
 // ---------- 이벤트 ----------
@@ -545,7 +601,7 @@ const ACT = {
       location.hash = `#/w/${w.id}/wizard`;
     } catch (e) { $('#nwErr').textContent = errText(e); }
   },
-  pickQ: (el) => { ui.wz.cur = el.dataset.qid; ui.wz.edit = null; ui.wz.checks = []; ui.wz.showPrev = false; ui.wz.err = ''; drawWizard(); },
+  pickQ: (el) => { if (!matchMedia('(min-width:1200px)').matches) ui.wz.listOpen = false; ui.wz.cur = el.dataset.qid; ui.wz.edit = null; ui.wz.checks = []; ui.wz.showPrev = false; ui.wz.err = ''; drawWizard(); },
   propose: (el) => { const q = qOf(ui.wz.cur); wizardPropose(el.dataset.batch === '1' ? {} : { qids: [q.qid] }); },
   regen: () => { const c = ui.wz.v.cache[ui.wz.cur]; wizardPropose({ qids: [ui.wz.cur], hint: $('#wzHint')?.value || '다른 방향으로', rejected: (c?.candidates || []).map((x) => x.title) }); },
   merge: () => wizardPropose({ merge: { qid: ui.wz.cur, picks: ui.wz.checks, instruction: $('#wzHint')?.value || '' } }),
@@ -568,11 +624,12 @@ const ACT = {
   undo: async (el) => { try { const r = await api('POST', `/works/${ui.w}/wizard/revert`, { qid: el.dataset.qid, cascade: el.dataset.cascade === '1' }); ui.wz.undoAsk = null; ui.wz.cur = el.dataset.qid; toast(`${r.reverted.length}개를 되돌렸어요`); await screenWizard(); } catch (e) { toast(errText(e)); } },
   startWriting: async () => { const { episodes } = await api('GET', `/works/${ui.w}/episodes`); if (!episodes.length) await api('POST', `/works/${ui.w}/episodes`, { title: '1화' }); location.hash = `#/w/${ui.w}/write`; },
   cancelJob: async (el) => { if (el.dataset.id) await api('DELETE', `/ai/jobs/${el.dataset.id}`).catch(() => {}); },
-  newEpisode: async () => { await saveNow(); const ep = await api('POST', `/works/${ui.w}/episodes`, {}); if (ui.wr) ui.wr.ep = ep.id; await screenWrite(ep.id); },
-  openEp: async (el) => { await saveNow(); ui.wr.sumDraft = null; await screenWrite(el.dataset.ep); },
-  newScene: async () => { await saveNow(); const sc = await api('POST', `/works/${ui.w}/episodes/${ui.wr.ep}/scenes`, {}); ui.wr.focus = sc.id; await screenWrite(ui.wr.ep); $(`[data-meta="goal"][data-id="${sc.id}"]`)?.focus(); },
-  focusScene: (el) => { ui.wr.focus = el.dataset.id; drawWrite(); $(`[data-text="${el.dataset.id}"]`)?.focus(); },
+  newEpisode: async () => { await saveNow(); if (ui.wr) ui.wr.treeOpen = false; const ep = await api('POST', `/works/${ui.w}/episodes`, {}); if (ui.wr) ui.wr.ep = ep.id; await screenWrite(ep.id); },
+  openEp: async (el) => { await saveNow(); ui.wr.sumDraft = null; ui.wr.treeOpen = false; await screenWrite(el.dataset.ep); },
+  newScene: async () => { await saveNow(); ui.wr.treeOpen = false; const sc = await api('POST', `/works/${ui.w}/episodes/${ui.wr.ep}/scenes`, {}); ui.wr.focus = sc.id; await screenWrite(ui.wr.ep); $(`[data-meta="goal"][data-id="${sc.id}"]`)?.focus(); },
+  focusScene: (el) => { ui.wr.focus = el.dataset.id; ui.wr.treeOpen = false; drawWrite(); const ta = $(`[data-text="${el.dataset.id}"]`); ta?.closest('.scene')?.scrollIntoView({ block: 'start' }); ta?.focus({ preventScroll: true }); },
   tab: (el) => { ui.wr.tab = el.dataset.tab; drawWrite(); },
+  toggleTree: () => { ui.wr.treeOpen = !ui.wr.treeOpen; drawWrite(); },
   mode: (el) => { readCo(); ui.wr.mode = el.dataset.mode; setRec(coPanel); },
   preview: async () => { readCo(); await saveNow(); try { const r = await api('POST', `/works/${ui.w}/write/preview`, { ep: ui.wr.ep, sceneId: ui.wr.focus, mode: ui.wr.mode === 'polish' ? 'draft' : ui.wr.mode, request: ui.wr.request }); ui.wr.ledger = r.ledger; ui.wr.showLedger = true; } catch (e) { ui.wr.err = errText(e); } setRec(coPanel); },
   draft: () => runDraft(),
@@ -637,7 +694,8 @@ const ACT = {
     const img = ui.wr.img.images.find((x) => x.id === el.dataset.id);
     if (!s || !img) return;
     const ta = $(`[data-text="${s.id}"]`);
-    const at = ta && ta.selectionStart !== undefined ? ta.selectionStart : s.text.length;
+    // 본문에 커서를 둔 적이 있으면 그 자리, 아니면 장면 끝에 넣는다
+    const at = ui.wr.sel?.id === s.id ? Math.min(ui.wr.sel.end, s.text.length) : s.text.length;
     const md = `\n\n![${img.title}](그림:${img.id})\n\n`;
     s.text = s.text.slice(0, at) + md + s.text.slice(at);
     if (ta) ta.value = s.text;
@@ -660,7 +718,14 @@ const ACT = {
   clearAi: async (el) => { const k = kindOf(el.dataset.id); await api('PATCH', `/works/${ui.w}/bible/${k}/${el.dataset.id}`, { clearAiFilled: true }); toast('확정했어요'); await screenBible(); },
   saveCard: async (el) => {
     const set = {};
-    for (const t of $$('#bibEdit [data-field]')) if (t.value.trim()) set[t.dataset.field] = t.value.trim();
+    // 바뀐 칸만 보낸다. 지운 칸은 빈 값으로 보내 실제로 지운다(이름은 비울 수 없음)
+    for (const t of $$('#bibEdit [data-field]')) {
+      const v = t.value.trim();
+      if (v === (t.dataset.orig || '').trim()) continue;
+      if (!v && t.dataset.field === 'name') continue;
+      set[t.dataset.field] = v;
+    }
+    if (!Object.keys(set).length) { toast('바뀐 내용이 없어요'); return; }
     try { await api('PATCH', `/works/${ui.w}/bible/${kindOf(el.dataset.id)}/${el.dataset.id}`, { set, rev: el.dataset.rev ? Number(el.dataset.rev) : undefined }); toast('저장했어요'); await screenBible(); } catch (e) { toast(errText(e)); }
   },
   newCard: async () => { try { const c = await api('POST', `/works/${ui.w}/bible/${$('#newKind').value}`, { name: $('#newName').value }); ui.bib.cat = $('#newKind').value; ui.bib.sel = c.id; await screenBible(); } catch (e) { toast(errText(e)); } },
@@ -701,6 +766,8 @@ function readImg() {
 }
 
 view.addEventListener('click', (ev) => {
+  // 좁은 화면의 회차·장면 서랍: 바깥을 누르면 닫는다
+  if (ui.wr?.treeOpen && $('.write3') && !ev.target.closest('#tree,[data-act="toggleTree"]') && getComputedStyle($('#tree')).position === 'absolute') { ui.wr.treeOpen = false; drawWrite(); return; }
   const el = ev.target.closest('[data-act]');
   if (!el || el.dataset.act === 'check') return;
   if (el.tagName === 'ARTICLE' && ev.target.closest('button,input,label')) return;
@@ -714,14 +781,22 @@ view.addEventListener('change', (ev) => {
   if (el.id === 'imKind') { readImg(); ui.wr.img.target = ''; ui.wr.img.prompt = ''; setRec(imgPanel); hydrateImages(); }
   if (el.id === 'imFile' && el.files[0]) uploadImage(el.files[0]);
   if (el.dataset.meta) {
-    api('PATCH', `/works/${ui.w}/scenes/${el.dataset.id}`, { [el.dataset.meta]: el.value }).then(() => { const s = sceneOf(el.dataset.id); s.meta = { ...(s.meta || {}), [el.dataset.meta]: el.value }; }).catch((e) => toast(errText(e)));
+    api('PATCH', `/works/${ui.w}/scenes/${el.dataset.id}`, { [el.dataset.meta]: el.value }).then(() => {
+      const s = sceneOf(el.dataset.id); s.meta = { ...(s.meta || {}), [el.dataset.meta]: el.value };
+      if (el.dataset.meta === 'goal') {
+        const i = ui.wr.e.scenes.indexOf(s);
+        const lab = $(`[data-act="focusScene"][data-id="${el.dataset.id}"] span`);
+        if (lab) lab.textContent = `${i + 1}. ${el.value || s.id}`;
+        if (ui.wr.tab === 'co' && ui.wr.focus === s.id) setRec(coPanel);
+      }
+    }).catch((e) => toast(errText(e)));
   }
 });
 view.addEventListener('input', (ev) => {
   const el = ev.target;
   if (el.dataset.text && ui.wr) {
     const s = sceneOf(el.dataset.text);
-    if (s) { s.text = el.value; scheduleSave(); }
+    if (s) { s.text = el.value; autosize(el); scheduleSave(); }
   }
   if (el.id === 'epTitle' && ui.wr) { ui.wr.e.title = el.value; scheduleSave(); }
 });
@@ -736,6 +811,7 @@ view.addEventListener('select', trackSel, true);
 view.addEventListener('keyup', trackSel);
 view.addEventListener('mouseup', trackSel);
 view.addEventListener('focusin', (ev) => { if (ev.target.dataset?.text && ui.wr && ui.wr.focus !== ev.target.dataset.text) { ui.wr.focus = ev.target.dataset.text; if (ui.wr.tab === 'co') setRec(coPanel); for (const sec of $$('.scene')) sec.classList.toggle('focus', sec.dataset.scene === ui.wr.focus); } });
+view.addEventListener('toggle', (ev) => { if (ev.target.classList?.contains('qlist') && ui.wz) ui.wz.listOpen = ev.target.open; }, true);
 view.addEventListener('dragover', (ev) => { const d = ev.target.closest('#drop'); if (d) { ev.preventDefault(); d.classList.add('over'); } });
 view.addEventListener('dragleave', (ev) => { ev.target.closest('#drop')?.classList.remove('over'); });
 view.addEventListener('drop', (ev) => { const d = ev.target.closest('#drop'); if (d) { ev.preventDefault(); d.classList.remove('over'); const f = ev.dataTransfer.files[0]; if (f) uploadImage(f); } });
@@ -749,6 +825,16 @@ async function uploadImage(file) {
   } catch (e) { ui.wr.imgErr = errText(e); }
   setRec(imgPanel); hydrateImages();
 }
+
+// 단축키: Ctrl+S 지금 저장, Ctrl+Enter 쓰게 하기(함께 쓰기 탭), Alt+1/2/3 오른쪽 탭
+document.addEventListener('keydown', (ev) => {
+  if (!ui.wr || !$('.write3') || $('.askbox')) return;
+  if (ev.key === 'Escape' && ui.wr.treeOpen) { ui.wr.treeOpen = false; drawWrite(); $('[data-act="toggleTree"]')?.focus(); return; }
+  const mod = ev.ctrlKey || ev.metaKey;
+  if (mod && ev.key.toLowerCase() === 's') { ev.preventDefault(); clearTimeout(saveT); ui.wr.dirty = true; saveNow().then(() => toast('저장했어요')); return; }
+  if (mod && ev.key === 'Enter' && ui.wr.tab === 'co' && !ui.wr.job) { ev.preventDefault(); runDraft(); return; }
+  if (ev.altKey && ['1', '2', '3'].includes(ev.key)) { ev.preventDefault(); ui.wr.tab = ['co', 'mem', 'img'][Number(ev.key) - 1]; drawWrite(); }
+});
 
 window.addEventListener('beforeunload', () => { if (ui.wr?.dirty) saveNow(); });
 window.addEventListener('hashchange', route);

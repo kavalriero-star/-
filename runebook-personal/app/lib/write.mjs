@@ -277,8 +277,16 @@ export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, 
     if (!scene) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없습니다');
     const add = prose.trim();
     if (mode === 'polish') {
-      const { start, end } = selection || {};
+      let { start, end } = selection || {};
       if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > scene.text.length || start > end) throw new HttpError(400, 'BAD_SELECTION', '다듬을 구간이 맞지 않아요. 다시 선택해 주세요');
+      // AI를 기다리는 사이 본문이 바뀌었으면 위치가 어긋난다. 선택했던 글로 다시 찾고, 못 찾거나 여러 곳이면 멈춘다
+      const orig = typeof selection.text === 'string' ? selection.text : null;
+      if (orig !== null && scene.text.slice(start, end) !== orig) {
+        const at = orig ? scene.text.indexOf(orig) : -1;
+        if (at < 0 || scene.text.indexOf(orig, at + 1) >= 0) throw new HttpError(409, 'SELECTION_MOVED', '다듬던 부분이 그사이 바뀌었어요. 본문에서 다시 선택해 주세요');
+        start = at;
+        end = at + orig.length;
+      }
       scene.text = scene.text.slice(0, start) + add + scene.text.slice(end);
     } else {
       scene.text = scene.text.trim() ? `${scene.text.trimEnd()}\n\n${add}` : add;

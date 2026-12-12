@@ -144,6 +144,20 @@ test('다듬기: 선택 구간만 바꾼다, 잘못된 구간은 거절', async 
   await assert.rejects(wr.acceptDraft(st, w, { ep: 'ep001', sceneId: sc.id, mode: 'polish', prose: 'Z', selection: { start: 5, end: 99 } }), (x) => x.code === 'BAD_SELECTION');
 });
 
+test('다듬기: 기다리는 사이 본문이 바뀌면 선택했던 글로 다시 찾고, 못 찾으면 멈춘다', async () => {
+  const { st, w } = await writingWork();
+  await wr.createEpisode(st, w, {});
+  const sc = await wr.addScene(st, w, 'ep001', {});
+  await wr.acceptDraft(st, w, { ep: 'ep001', sceneId: sc.id, mode: 'draft', prose: '앞에 새 문장. 석비가 울었다. 끝.', memory: null });
+  // 선택할 때는 0~8이었지만 그사이 앞에 문장이 붙어 위치가 어긋난 경우
+  await wr.acceptDraft(st, w, { ep: 'ep001', sceneId: sc.id, mode: 'polish', prose: '석비가 낮게 울었다.', selection: { start: 0, end: 8, text: '석비가 울었다.' }, memory: null });
+  let e = await wr.readEpisode(st, w, 'ep001');
+  assert.equal(e.scenes.find((s) => s.id === sc.id).text, '앞에 새 문장. 석비가 낮게 울었다. 끝.');
+  await assert.rejects(wr.acceptDraft(st, w, { ep: 'ep001', sceneId: sc.id, mode: 'polish', prose: 'Z', selection: { start: 0, end: 3, text: '사라진 글' }, memory: null }), (x) => x.code === 'SELECTION_MOVED');
+  e = await wr.readEpisode(st, w, 'ep001');
+  assert.equal(e.scenes.find((s) => s.id === sc.id).text, '앞에 새 문장. 석비가 낮게 울었다. 끝.', '거절하면 원고를 건드리지 않는다');
+});
+
 test('쓴 뒤 대조: 사망 인물 등장 경고(회상 장면은 제외)', () => {
   const src = sources();
   src.bible.character[1].status = { alive: false, death_ep: 2 };
