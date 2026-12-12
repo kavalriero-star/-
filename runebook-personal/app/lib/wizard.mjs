@@ -230,10 +230,10 @@ function fieldPaths(t, value) {
 export async function confirm(store, w, bank, { qid, value, source = '후보', auto = false }) {
   return store.withLock(w, async () => {
     const q = bank.byId.get(qid);
-    if (!q) throw new HttpError(404, 'NO_QUESTION', '없는 문항입니다');
+    if (!q) throw new HttpError(404, 'NO_QUESTION', '없는 문항이에요');
     const workFile = store.wp(w, 'work.json');
     const work = await store.readJson(workFile);
-    if (!isActive(q, work)) throw new HttpError(400, 'INACTIVE', '이 작품의 장르에 해당하지 않는 문항입니다');
+    if (!isActive(q, work)) throw new HttpError(400, 'INACTIVE', '이 작품의 장르에 해당하지 않는 문항이에요');
     if (auto && q.required) throw new HttpError(400, 'REQUIRED', '필수 문항은 AI가 알아서 채울 수 없어요. 후보를 고르거나 직접 적어 주세요');
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(422, 'VALIDATION', '값이 비어 있어요');
     const errs = validate(q.value_schema, value);
@@ -290,7 +290,7 @@ export async function recordSetup(store, w, bank, values) {
 export async function skip(store, w, bank, { qid }) {
   return store.withLock(w, async () => {
     const q = bank.byId.get(qid);
-    if (!q) throw new HttpError(404, 'NO_QUESTION', '없는 문항입니다');
+    if (!q) throw new HttpError(404, 'NO_QUESTION', '없는 문항이에요');
     if (q.required) throw new HttpError(400, 'REQUIRED', '필수 문항은 건너뛸 수 없어요');
     const log = await store.readJsonl(logFile(store, w));
     const entry = { qid, seq: (log.at(-1)?.seq || 0) + 1, state: 'skipped', ts: new Date().toISOString() };
@@ -421,7 +421,7 @@ export async function prepareProposal(store, w, bank, settings, { qids, hint, re
   }
   const batch = qids.map((id) => {
     const q = bank.byId.get(id);
-    if (!q || !isActive(q, work)) throw new HttpError(400, 'BAD_QID', `요청할 수 없는 문항입니다: ${id}`);
+    if (!q || !isActive(q, work)) throw new HttpError(400, 'BAD_QID', `요청할 수 없는 문항이에요: ${id}`);
     if (q.input !== 'ai') throw new HttpError(400, 'SETUP_ONLY', `${q.label}은(는) 작품을 만들 때 정하는 항목이에요`);
     return q;
   });

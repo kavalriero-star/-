@@ -92,12 +92,12 @@ export class Store {
   // 데이터 폴더 밖으로 나가는 경로를 막는다.
   p(...parts) {
     const full = path.resolve(this.root, ...parts);
-    if (full !== this.root && !full.startsWith(this.root + path.sep)) throw new HttpError(400, 'BAD_PATH', '잘못된 경로입니다');
+    if (full !== this.root && !full.startsWith(this.root + path.sep)) throw new HttpError(400, 'BAD_PATH', '잘못된 경로예요');
     return full;
   }
 
   workDir(w) {
-    if (!WORK_ID.test(w)) throw new HttpError(400, 'BAD_ID', '작품 id 형식이 아닙니다');
+    if (!WORK_ID.test(w)) throw new HttpError(400, 'BAD_ID', '작품 id 형식이 아니에요');
     return this.p('works', w);
   }
 
@@ -106,7 +106,7 @@ export class Store {
   }
 
   checkWork(w) {
-    if (!WORK_ID.test(w)) throw new HttpError(400, 'BAD_ID', '작품 id 형식이 아닙니다');
+    if (!WORK_ID.test(w)) throw new HttpError(400, 'BAD_ID', '작품 id 형식이 아니에요');
     return w;
   }
 
@@ -116,7 +116,7 @@ export class Store {
     } catch (e) {
       if (e.code === 'ENOENT') {
         if (fallback !== undefined) return structuredClone(fallback);
-        throw new HttpError(404, 'NOT_FOUND', '찾을 수 없습니다');
+        throw new HttpError(404, 'NOT_FOUND', '찾을 수 없어요');
       }
       throw e;
     }

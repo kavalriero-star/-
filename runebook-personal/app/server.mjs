@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store, HttpError, nextIdIn, ENTITY } from './lib/store.mjs';
+import * as ed from './lib/edit.mjs';
 import { Jobs } from './lib/jobs.mjs';
 import { createClaudeAdapter } from './lib/adapters/claude.mjs';
 import { createCodexAdapter } from './lib/adapters/codex.mjs';
@@ -19,7 +20,7 @@ import * as im from './lib/images.mjs';
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = '0.2.0';
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const TEXT_TASKS = ['world', 'write', 'summary'];
 
@@ -94,9 +95,9 @@ export async function startServer(options = {}) {
   route('PUT', '/settings', async ({ body }) => {
     const allowed = ['provider', 'perTask', 'models', 'hourlyCap', 'memoryBudget', 'mockMode', 'autoFallback', 'imageProvider'];
     const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
-    for (const k of ['provider']) if (k in patch && (!adapters[patch[k]] || patch[k] === 'codex-image')) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI입니다');
-    if ('imageProvider' in patch && !['manual', 'codex'].includes(patch.imageProvider)) throw new HttpError(400, 'BAD_PROVIDER', '그림 경로는 manual 또는 codex입니다');
-    if (patch.perTask) for (const [t, p] of Object.entries(patch.perTask)) if (!TEXT_TASKS.includes(t) || !adapters[p]) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 작업 또는 AI입니다');
+    for (const k of ['provider']) if (k in patch && (!adapters[patch[k]] || patch[k] === 'codex-image')) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI예요');
+    if ('imageProvider' in patch && !['manual', 'codex'].includes(patch.imageProvider)) throw new HttpError(400, 'BAD_PROVIDER', '그림 경로는 manual 또는 codex예요');
+    if (patch.perTask) for (const [t, p] of Object.entries(patch.perTask)) if (!TEXT_TASKS.includes(t) || !adapters[p]) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 작업 또는 AI예요');
     settingsCache = await store.saveSettings(patch);
     return settingsCache;
   });
@@ -116,7 +117,7 @@ export async function startServer(options = {}) {
   });
   route('POST', '/ai/test', async ({ body }) => {
     const p = body.provider || providerFor('write');
-    if (!adapters[p]) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI입니다');
+    if (!adapters[p]) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI예요');
     if (p !== 'mock' && !body.confirm) throw new HttpError(428, 'CONFIRM', '실제 AI를 한 번 부르므로 구독 한도를 조금 써요. 확인 후 다시 눌러 주세요');
     return jobs.create({ provider: p, kind: 'test', prompt: { system: '짧게 답한다.', user: 'OK 두 글자만 출력하라.', mockText: 'OK' }, confirmOverCap: !!body.confirmOverCap });
   });
@@ -163,10 +164,11 @@ export async function startServer(options = {}) {
   }));
   const EDITABLE = ['character', 'faction', 'system', 'monster', 'world'];
   route('PATCH', '/works/:w/bible/:kind/:id', async ({ params, body }) => {
-    if (!EDITABLE.includes(params.kind)) throw new HttpError(400, 'BAD_KIND', '고칠 수 없는 종류입니다');
+    if (ed.LIST_EDITABLE.includes(params.kind)) return ed.patchListItem(store, params.w, params.kind, params.id, body);
+    if (!EDITABLE.includes(params.kind)) throw new HttpError(400, 'BAD_KIND', '고칠 수 없는 종류예요');
     return store.withLock(params.w, async () => {
       const file = params.kind === 'world' ? store.wp(params.w, 'bible/world.json') : store.wp(params.w, ENTITY[params.kind].dir, `${params.id}.json`);
-      if (params.kind !== 'world' && !/^[a-z]{2}_\d{4}$/.test(params.id)) throw new HttpError(400, 'BAD_ID', 'id 형식이 아닙니다');
+      if (params.kind !== 'world' && !/^[a-z]{2}_\d{4}$/.test(params.id)) throw new HttpError(400, 'BAD_ID', 'id 형식이 아니에요');
       const obj = await store.readJson(file);
       const set = body.set && typeof body.set === 'object' ? body.set : {};
       for (const [k, v] of Object.entries(set)) {
@@ -180,7 +182,9 @@ export async function startServer(options = {}) {
       return store.writeJson(file, obj, body.rev);
     });
   });
+  route('DELETE', '/works/:w/bible/:kind/:id', async ({ params }) => ed.deleteBibleItem(store, params.w, params.kind, params.id));
   route('POST', '/works/:w/bible/:kind', async ({ params, body }) => {
+    if (['thread', 'place'].includes(params.kind)) return ed.createListItem(store, params.w, params.kind, body);
     if (!['character', 'faction', 'monster'].includes(params.kind)) throw new HttpError(400, 'BAD_KIND', '여기서는 인물·세력·몬스터만 만들 수 있어요');
     return createEntity(params.w, params.kind, body);
   });
@@ -222,7 +226,7 @@ export async function startServer(options = {}) {
       }
       c.status = 'accepted';
     } else if (params.action === 'dismiss') c.status = 'dismissed';
-    else throw new HttpError(400, 'BAD_ACTION', '알 수 없는 동작입니다');
+    else throw new HttpError(400, 'BAD_ACTION', '알 수 없는 동작이에요');
     await store.writeJson(file, cands);
     return { candidate: c, created };
   });
@@ -252,6 +256,13 @@ export async function startServer(options = {}) {
   });
   route('POST', '/works/:w/episodes/:ep/scenes', async ({ params, body }) => wr.addScene(store, params.w, params.ep, { goal: String(body.goal || '').slice(0, 200), beats: String(body.beats || '').slice(0, 2000) }));
   route('PATCH', '/works/:w/scenes/:sc', async ({ params, body }) => wr.updateSceneMeta(store, params.w, params.sc, body));
+  route('DELETE', '/works/:w/episodes/:ep', async ({ params }) => wr.deleteEpisode(store, params.w, params.ep));
+  route('DELETE', '/works/:w/episodes/:ep/scenes/:sc', async ({ params }) => wr.deleteScene(store, params.w, params.ep, params.sc));
+  route('PUT', '/works/:w/episodes/:ep/order', async ({ params, body }) => wr.reorderScenes(store, params.w, params.ep, body.order));
+  route('GET', '/works/:w/episodes/:ep/versions', async ({ params }) => ({ versions: await wr.listVersions(store, params.w, params.ep) }));
+  route('GET', '/works/:w/episodes/:ep/versions/:v', async ({ params }) => wr.readVersion(store, params.w, params.ep, params.v));
+  route('POST', '/works/:w/episodes/:ep/versions/:v/restore', async ({ params }) => wr.restoreVersion(store, params.w, params.ep, params.v));
+  route('GET', '/works/:w/search', async ({ params, query }) => ed.search(store, params.w, query.q));
 
   // ---------- 공동 집필 ----------
   const draftArgs = (body) => ({ ep: body.ep, sceneId: body.sceneId, mode: body.mode || 'draft', beats: String(body.beats || '').slice(0, 2000), request: String(body.request || '').slice(0, 500), length: Math.min(Math.max(Number(body.length) || 2000, 300), 5000), selection: body.selection, budget: body.budget ? Math.min(Math.max(Number(body.budget), 5000), 200000) : undefined });
@@ -272,6 +283,8 @@ export async function startServer(options = {}) {
     return { ...job, ledger: prep.ledger };
   });
   route('POST', '/works/:w/write/accept', async ({ params, body }) => wr.acceptDraft(store, params.w, body));
+  route('GET', '/works/:w/write/accepts', async ({ params }) => ({ items: await wr.listAccepts(store, params.w) }));
+  route('POST', '/works/:w/write/undo', async ({ params, body }) => wr.undoAccept(store, params.w, { id: String(body.id || '') }));
   route('POST', '/works/:w/episodes/:ep/summarize', async ({ params, body }) => {
     const prep = await wr.prepareEpisodeSummary(store, params.w, settingsCache, { ep: params.ep });
     return jobs.create({ provider: providerFor('summary'), kind: 'summary', prompt: prep.prompt, confirmOverCap: !!body.confirmOverCap, parse: wr.parseEpisodeSummary });
@@ -288,7 +301,7 @@ export async function startServer(options = {}) {
     const last = [];
     for (const f of ledgers) last.push({ id: f.slice(0, -5), ...(await store.readJson(store.wp(params.w, 'memory/ledger', f))) });
     last.sort((a, b) => String(b.at).localeCompare(String(a.at)));
-    return { summaries: src.summaries, stateLog: src.stateLog.slice(-200), pins: src.pins, plan: src.plan, ledgers: last.slice(0, 10), threads: src.bible.thread };
+    return { summaries: src.summaries, stateLog: await ed.listStates(store, params.w), pins: src.pins, plan: src.plan, ledgers: last.slice(0, 10), threads: src.bible.thread };
   });
   route('GET', '/works/:w/memory/arc', async ({ params }) => ({ next: await wr.arcCandidates(store, params.w) }));
   route('POST', '/works/:w/memory/arc/propose', async ({ params, body }) => {
@@ -296,6 +309,8 @@ export async function startServer(options = {}) {
     return jobs.create({ provider: providerFor('summary'), kind: 'arc', prompt: prep.prompt, confirmOverCap: !!body.confirmOverCap, parse: wr.parseArcSummary });
   });
   route('POST', '/works/:w/memory/arc', async ({ params, body }) => wr.acceptArcSummary(store, params.w, body));
+  route('POST', '/works/:w/memory/state', async ({ params, body }) => ed.addState(store, params.w, body));
+  route('PATCH', '/works/:w/memory/state', async ({ params, body }) => ed.editState(store, params.w, { i: body.i, ts: body.ts, value: body.value, field: body.field, remove: !!body.remove }));
   route('PUT', '/works/:w/memory/pins', async ({ params, body }) => {
     const cards = Array.isArray(body.cards) ? body.cards.filter((x) => /^[a-z]{2}_\d{4}$/.test(x)).slice(0, 20) : [];
     const notes = Array.isArray(body.notes) ? body.notes.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.slice(0, 300)).slice(0, 30) : [];
@@ -312,7 +327,7 @@ export async function startServer(options = {}) {
     const text = String(body.text || '').slice(0, 1000);
     if (params.kind === 'scenes') sums.scenes[params.key] = { ...(sums.scenes[params.key] || {}), text, source: 'author' };
     else if (params.kind === 'episodes') sums.episodes[params.key] = { ...(sums.episodes[params.key] || {}), text, source: 'author' };
-    else throw new HttpError(400, 'BAD_KIND', '알 수 없는 요약 종류입니다');
+    else throw new HttpError(400, 'BAD_KIND', '알 수 없는 요약 종류예요');
     return store.writeJson(file, sums);
   }));
 
@@ -326,10 +341,10 @@ export async function startServer(options = {}) {
     try {
       const port = server.address().port;
       const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-      if (!allowedHosts.includes(req.headers.host || '')) throw new HttpError(421, 'BAD_HOST', '허용되지 않은 주소입니다');
+      if (!allowedHosts.includes(req.headers.host || '')) throw new HttpError(421, 'BAD_HOST', '허용되지 않은 주소예요');
       if (u.pathname.startsWith('/api/')) {
         const origin = req.headers.origin;
-        if (origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) throw new HttpError(403, 'BAD_ORIGIN', '허용되지 않은 출처입니다');
+        if (origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) throw new HttpError(403, 'BAD_ORIGIN', '허용되지 않은 출처예요');
         const auth = req.headers.authorization || '';
         const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
         const want = Buffer.from(token);
@@ -339,7 +354,7 @@ export async function startServer(options = {}) {
           const ct = req.headers['content-type'] || '';
           const hasBody = Number(req.headers['content-length'] || 0) > 0 || req.headers['transfer-encoding'] !== undefined;
           if (hasBody) {
-            if (!ct.startsWith('application/json')) throw new HttpError(415, 'BAD_TYPE', 'JSON만 받습니다');
+            if (!ct.startsWith('application/json')) throw new HttpError(415, 'BAD_TYPE', 'JSON만 받아요');
             body = await readBody(req, u.pathname.includes('/images') ? 20 * 1024 * 1024 : 2 * 1024 * 1024);
           }
         }
@@ -352,9 +367,9 @@ export async function startServer(options = {}) {
           if (out && out.__raw) { send(res, 200, out.data, out.headers); } else if (!res.writableEnded) send(res, 200, out ?? { ok: true });
           return;
         }
-        throw new HttpError(404, 'NO_ROUTE', '없는 API입니다');
+        throw new HttpError(404, 'NO_ROUTE', '없는 API예요');
       }
-      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'METHOD', '허용되지 않은 요청입니다');
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'METHOD', '허용되지 않은 요청이에요');
       await serveStatic(u.pathname, res);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
@@ -370,20 +385,20 @@ export async function startServer(options = {}) {
     const map = { '/': 'public/index.html', '/lib/validate.mjs': 'lib/validate.mjs', '/prototype/': '../prototype/index.html' };
     let rel = map[pathname];
     if (!rel) {
-      if (!pathname.startsWith('/static/')) throw new HttpError(404, 'NOT_FOUND', '없는 파일입니다');
+      if (!pathname.startsWith('/static/')) throw new HttpError(404, 'NOT_FOUND', '없는 파일이에요');
       rel = `public/${pathname.slice('/static/'.length)}`;
     }
     const base = path.resolve(APP_DIR, rel.startsWith('../') ? '..' : 'public');
     const full = path.resolve(APP_DIR, rel);
-    if (rel !== 'lib/validate.mjs' && !full.startsWith(base + path.sep)) throw new HttpError(404, 'NOT_FOUND', '없는 파일입니다');
+    if (rel !== 'lib/validate.mjs' && !full.startsWith(base + path.sep)) throw new HttpError(404, 'NOT_FOUND', '없는 파일이에요');
     let data;
     try {
       data = await fs.readFile(full);
     } catch {
-      throw new HttpError(404, 'NOT_FOUND', '없는 파일입니다');
+      throw new HttpError(404, 'NOT_FOUND', '없는 파일이에요');
     }
     const ext = path.extname(full);
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP, 'Referrer-Policy': 'no-referrer' });
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.woff2' ? 'max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP, 'Referrer-Policy': 'no-referrer' });
     res.end(data);
   }
 

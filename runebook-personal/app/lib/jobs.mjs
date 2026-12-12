@@ -35,7 +35,7 @@ export class Jobs {
 
   async create({ provider, kind, prompt, opts = {}, parse, finish, confirmOverCap = false }) {
     const adapter = this.adapters[provider];
-    if (!adapter) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI입니다');
+    if (!adapter) throw new HttpError(400, 'BAD_PROVIDER', '알 수 없는 AI예요');
     if (this.queue.length >= 5) throw new HttpError(429, 'QUEUE_FULL', '대기 중인 요청이 5개예요. 잠시 뒤에 다시 시도해 주세요');
     if (provider !== 'mock') {
       const settings = await this.getSettings();
@@ -126,7 +126,7 @@ export class Jobs {
 
   cancel(id) {
     const job = this.jobs.get(id);
-    if (!job) throw new HttpError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다');
+    if (!job) throw new HttpError(404, 'NOT_FOUND', '작업을 찾을 수 없어요');
     if (job.state === 'queued') {
       this.queue = this.queue.filter((j) => j !== job);
       job.state = 'cancelled';
@@ -139,7 +139,7 @@ export class Jobs {
 
   view(id) {
     const job = this.jobs.get(id);
-    if (!job) throw new HttpError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다');
+    if (!job) throw new HttpError(404, 'NOT_FOUND', '작업을 찾을 수 없어요');
     const now = job.endedAt || Date.now();
     return {
       id: job.id, provider: job.provider, kind: job.kind, state: job.state,

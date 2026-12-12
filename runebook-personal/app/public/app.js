@@ -7,7 +7,46 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const view = $('#view');
 let toastT;
-function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); }
+// 알림. action을 주면 버튼 하나(예: 되돌리기)를 함께 띄우고 조금 더 오래 둔다
+function toast(m, action) {
+  const t = $('#toast');
+  t.textContent = '';
+  const sp = document.createElement('span'); sp.textContent = m; t.append(sp);
+  if (action) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm'; b.textContent = action.label;
+    b.addEventListener('click', () => { t.hidden = true; Promise.resolve(action.fn()).catch((e) => toast(errText(e))); });
+    t.append(b);
+  }
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, action ? 9000 : 2600);
+}
+// 창(버전 목록·값 고치기 등). 브라우저 기본 dialog라 Esc·포커스 가두기가 된다
+function openDialog(title, html, { wide = false } = {}) {
+  $('dialog.dlg')?.remove();
+  const d = document.createElement('dialog');
+  d.className = `dlg card${wide ? ' wide' : ''}`;
+  d.setAttribute('aria-label', title);
+  d.innerHTML = `<div class="row"><h2 class="grow" style="font-size:16px;margin:0">${esc(title)}</h2><button type="button" class="btn sm ghost" data-close aria-label="닫기">닫기 ✕</button></div><div class="dlg-body">${html}</div>`;
+  document.body.appendChild(d);
+  d.addEventListener('click', (ev) => {
+    if (ev.target === d || ev.target.closest('[data-close]')) { d.close(); return; }
+    const el = ev.target.closest('[data-act]');
+    const fn = el && ACT[el.dataset.act];
+    if (fn) { ev.preventDefault(); Promise.resolve(fn(el, ev)).catch((e) => toast(errText(e))); }
+  });
+  d.addEventListener('close', () => d.remove());
+  d.showModal();
+  return d;
+}
+function askText(title, value = '', { multiline = false, label = '' } = {}) {
+  return new Promise((resolve) => {
+    const d = openDialog(title, `<label class="small" for="dlgIn">${esc(label || title)}</label>${multiline ? `<textarea id="dlgIn" rows="6" style="width:100%">${esc(value)}</textarea>` : `<input type="text" id="dlgIn" value="${esc(value)}" style="width:100%">`}<div class="actions"><button type="button" class="btn primary" data-ok>저장</button><button type="button" class="btn ghost" data-close>그만두기</button></div>`);
+    let out = null;
+    d.querySelector('[data-ok]').addEventListener('click', () => { out = d.querySelector('#dlgIn').value; d.close(); });
+    d.querySelector('#dlgIn').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !multiline) { ev.preventDefault(); out = ev.target.value; d.close(); } });
+    d.addEventListener('close', () => resolve(out));
+    d.querySelector('#dlgIn').focus();
+  });
+}
 // 원고 칸은 내용만큼 늘어난다(칸 안에서 따로 스크롤하지 않게)
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight + 2, 240)}px`; }
 
@@ -62,11 +101,13 @@ const errText = (e) => (e?.details?.length ? `${e.message}: ${e.details.slice(0,
 
 const GENRES = [{ id: 'fantasy', n: '판타지', d: '마법·종족·왕국', c: '--g-fantasy' }, { id: 'hunter', n: '헌터물', d: '게이트·각성·등급', c: '--g-hunter' }, { id: 'wuxia', n: '무협', d: '문파·경지·강호', c: '--g-wuxia' }, { id: 'history', n: '역사물', d: '시대·신분·고증', c: '--g-history' }];
 const GENRE_KO = Object.fromEntries(GENRES.map((g) => [g.id, g.n]));
+const REL_HELP = { translate: '대응표: 한쪽 힘을 다른 쪽 단위로 바꿔 부른다(예: 게이트 안에선 내공이 마력으로 환산).', parallel: '병존: 두 힘이 따로 있고 섞이지 않는다.', layer: '겹침: 한 체계 위에 다른 체계가 숨어 있다(예: 신분제 위의 술법).', replace: '대체: 한 체계가 다른 체계를 밀어낸다(예: 빙의 뒤 그 세계 능력으로 바뀜).' };
+const ACC_HELP = { loose: '느슨: 시대 분위기만 맞추고 세부는 자유롭게.', strict: '엄격: 실제 역사 사실과 어긋나지 않게.', alt_history: '대체역사: 한 지점부터 역사가 달라진다.', off: '끔: 고증을 따지지 않는다.' };
 const PROV_KO = { claude: 'Claude', codex: 'ChatGPT(Codex)', mock: '모의 AI' };
 const MODE_KO = { draft: '장면 초안', continue: '이어 쓰기', polish: '다듬기', alternate: '번갈아 쓰기' };
 let navSeq = 0; // 화면을 옮길 때마다 올린다. 늦게 끝난 이전 화면 작업은 그리지 않는다
 const stale = (seq) => seq !== navSeq;
-function setRec(fn) { const el = $("#recBody"); if (el) { el.innerHTML = fn(); restoreMore(); } }
+function setRec(fn) { const el = $("#recBody"); if (el) { el.innerHTML = fn(); restoreMore(); } if (ui.wr && $('#mobBtn')) updateMobar(); }
 const ui = { w: null, prov: null, settings: null, wz: null, wr: null, bib: null, newWork: { genres: [], weight: 60, rel: 'translate', acc: 'loose', title: '', logline: '' } };
 
 // ---------- 공통 ----------
@@ -85,6 +126,10 @@ function nav(active) {
   if (w) links.push([`#/w/${w}/write`, '집필', 'write'], [`#/w/${w}/bible`, '설정집', 'bible']);
   $('#topnav').innerHTML = links.map(([h, n, k]) => `<a href="${h}" ${k === a ? 'aria-current="page"' : ''}>${n}</a>`).join('');
   if (active === 'settings') $('#gear').setAttribute('aria-current', 'page'); else $('#gear').removeAttribute('aria-current');
+  const f = $('#findBtn');
+  f.hidden = !w;
+  if (w) f.href = `#/w/${w}/search`;
+  if (active === 'search') f.setAttribute('aria-current', 'page'); else f.removeAttribute('aria-current');
 }
 
 async function loadProviders(force) {
@@ -136,7 +181,7 @@ function ask(message) {
     d.setAttribute('aria-modal', 'true');
     d.setAttribute('aria-label', '확인');
     d.innerHTML = `<span>${esc(message)}</span><button class="btn sm primary" data-yes>계속</button><button class="btn sm" data-no>그만두기</button>`;
-    document.body.appendChild(d);
+    ($('dialog[open]') || document.body).appendChild(d);
     const back = document.activeElement;
     d.querySelector('[data-yes]').focus();
     const done = (v) => { d.remove(); document.removeEventListener('keydown', key, true); back?.focus?.(); resolve(v); };
@@ -157,7 +202,7 @@ function ask(message) {
 async function route() {
   navSeq += 1;
   const h = location.hash.replace(/^#/, '') || '/';
-  const m = h.match(/^\/w\/(pj_\d{4})\/(wizard|write|bible)(?:\/(ep\d{3}))?$/);
+  const m = h.match(/^\/w\/(pj_\d{4})\/(wizard|write|bible|search)(?:\/(ep\d{3}))?$/);
   try {
     await loadProviders();
     if (m) {
@@ -167,6 +212,7 @@ async function route() {
       if (m[2] === 'wizard') await screenWizard();
       if (m[2] === 'write') await screenWrite(m[3]);
       if (m[2] === 'bible') await screenBible();
+      if (m[2] === 'search') await screenSearch();
     } else if (h === '/new') { nav('home'); screenNew(); } else if (h === '/settings') { nav('settings'); await screenSettings(); } else { nav('home'); await screenHome(); }
   } catch (e) {
     view.innerHTML = `<div class="card errbox" style="margin-top:12px"><b>${esc(errText(e))}</b><p class="muted">${e.code === 'NO_TOKEN' || e.status === 401 ? '도우미 창에 나온 주소(…#t=…)로 다시 열어 주세요.' : '잠시 뒤 다시 시도해 주세요.'}</p></div>`;
@@ -198,14 +244,16 @@ function screenNew() {
     ${two ? `<details class="more" data-more="new-mix"><summary>두 장르를 섞는 방식 · 기본값으로 충분해요</summary><div class="card mix">
       <div class="row"><label for="nwW">주 장르(${GENRE_KO[n.genres[0]]}) 비중</label><input id="nwW" type="range" min="50" max="90" step="10" value="${n.weight}"><span class="chip">${n.weight} : ${100 - n.weight}</span></div>
       <div class="row"><label for="nwRel">체계 관계</label><select id="nwRel">${[['translate', '대응표(번역)'], ['parallel', '병존'], ['layer', '겹침'], ['replace', '대체']].map(([v, l]) => `<option value="${v}" ${n.rel === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <label for="nwAcc">고증 수준</label><select id="nwAcc">${[['loose', '느슨'], ['strict', '엄격'], ['alt_history', '대체역사'], ['off', '끔']].map(([v, l]) => `<option value="${v}" ${n.acc === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div></details>` : ''}
+      <label for="nwAcc">고증 수준</label><select id="nwAcc">${[['loose', '느슨'], ['strict', '엄격'], ['alt_history', '대체역사'], ['off', '끔']].map(([v, l]) => `<option value="${v}" ${n.acc === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <p class="hint">체계 관계 · ${esc(REL_HELP[n.rel] || '')}</p><p class="hint">고증 수준 · ${esc(ACC_HELP[n.acc] || '')}</p></div></details>` : ''}
     <p class="errline" id="nwErr"></p>
     <div class="actions"><button class="btn primary" data-act="createWork">만들고 설정 질문 시작</button><a class="btn ghost" href="#/">취소</a></div></div>`;
   restoreMore();
 }
 
 // ---------- 위저드 ----------
-const STATUS_MARK = { confirmed: '✓', auto: '◐', skipped: '○', open: '○' };
+// 문항 상태 기호: ✓ 확정, ◐ AI가 고름, – 나중에, ○ 아직
+const STATUS_MARK = { confirmed: '✓', auto: '◐', skipped: '–', open: '○' };
 async function screenWizard() {
   const seq = navSeq;
   const v = await api('GET', `/works/${ui.w}/wizard`);
@@ -253,7 +301,7 @@ function drawWizard() {
   const nAll = all.filter(done).length;
   const list = v.steps.filter((s) => s.questions.length).map((s) => `<div style="margin-top:8px"><div class="muted small">${esc(s.label)}</div>${s.questions.map((q) => `<button type="button" class="step ${q.qid === ui.wz.cur ? 'now' : ''}" data-act="pickQ" data-qid="${esc(q.qid)}"><span class="mk" aria-hidden="true">${STATUS_MARK[q.status]}</span><span>${esc(q.label)}</span>${q.required ? '<em>필수</em>' : ''}${q.status === 'auto' ? '<em class="ai">AI</em>' : ''}${q.needsReview ? '<em class="warn">재검토</em>' : ''}</button>`).join('')}</div>`).join('');
   const head = `<div class="wizbar"><span><b>필수 ${nReq}/${req.length}</b> · 추천 ${nRec}/${rec.length}</span>${v.canStart && ui.wz.cur ? '<a class="btn sm" href="#" data-act="startWriting">집필 시작</a>' : ''}
-    <details class="more qlist" ${ui.wz.listOpen ? 'open' : ''}><summary>모든 문항 보기 (${nAll}/${all.length})</summary><div class="qcols">${list}</div></details></div>`;
+    <details class="more qlist" ${ui.wz.listOpen ? 'open' : ''}><summary>모든 문항 보기 (${nAll}/${all.length})</summary><p class="muted small">✓ 확정 · ◐ AI가 고름 · – 나중에 · ○ 아직</p><div class="qcols">${list}</div></details></div>`;
   view.innerHTML = `<div style="margin-top:12px" class="wiz1"><h1 class="sr">설정 질문</h1>${head}${wizardMain()}</div>`;
   restoreMore();
 }
@@ -342,10 +390,29 @@ async function screenWrite(epId) {
   if (stale(seq)) return;
   const keep = ui.wr && ui.wr.w === ui.w ? ui.wr : {};
   ui.wr = { tab: 'co', mode: 'draft', length: 2000, ...keep, w: ui.w, ep, e, episodes, dirty: false };
+  if (ui.goScene && e.scenes.some((s) => s.id === ui.goScene)) ui.wr.focus = ui.goScene;
   if (!ui.wr.focus || !e.scenes.some((s) => s.id === ui.wr.focus)) ui.wr.focus = e.scenes.at(-1)?.id || null;
   if (!ui.wr.bible) ui.wr.bible = await api('GET', `/works/${ui.w}/bible`);
   if (stale(seq)) return;
   drawWrite();
+  if (ui.goScene) { $(`[data-scene="${ui.goScene}"]`)?.scrollIntoView({ block: 'start' }); ui.goScene = null; }
+}
+
+// 원고 속 그림 표식 ![이름](그림:im_0001)을 칸 아래 작은 미리보기로 보여 준다
+const IMG_MARK = /!\[([^\]]*)\]\(그림:(im_\d+)\)/g;
+function chipsHtml(s) {
+  const marks = [...(s.text || '').matchAll(IMG_MARK)];
+  if (!marks.length) return '';
+  return `<div class="imgchips" aria-label="이 장면에 넣은 그림">${marks.map((m) => `<span class="imgchip"><img alt="" data-img="${esc(m[2])}"><span>${esc(m[1] || '그림')}</span><button type="button" class="x" data-act="rmImg" data-id="${esc(s.id)}" data-img="${esc(m[2])}" aria-label="${esc(m[1] || '그림')} 자리 빼기">×</button></span>`).join('')}</div>`;
+}
+function refreshChips(s) {
+  const box = $(`[data-chips="${s.id}"]`);
+  if (!box) return;
+  box.innerHTML = chipsHtml(s);
+  hydrateImgTags(box);
+}
+async function hydrateImgTags(root = document) {
+  for (const img of $$('img[data-img]:not([src])', root)) imageUrl(ui.w, img.dataset.img).then((u) => { img.src = u; }).catch(() => {});
 }
 
 function sceneOf(id) { return ui.wr.e.scenes.find((s) => s.id === id); }
@@ -357,16 +424,17 @@ function drawWrite() {
     <h2>장면</h2><ul>${e.scenes.map((s, i) => `<li><button type="button" data-act="focusScene" data-id="${esc(s.id)}" ${s.id === ui.wr.focus ? 'aria-current="true"' : ''}><span>${i + 1}. ${esc(s.meta?.goal || s.id)}</span><span class="cnt">${(s.text || '').replace(/\s/g, '').length.toLocaleString()}</span></button></li>`).join('')}</ul>
     <div class="actions" style="margin-top:6px"><button class="btn sm" data-act="newScene">새 장면</button><button class="btn sm ghost" data-act="summarizeEp">회차 요약</button></div>
     ${ui.wr.sumJob ? jobBox(ui.wr.sumJob, '회차 요약 중') : ''}${ui.wr.sumDraft ? `<div class="draft"><b>회차 요약 제안</b><textarea id="sumText" rows="6" style="width:100%">${esc(ui.wr.sumDraft.text)}</textarea><div class="actions"><button class="btn sm primary" data-act="acceptSummary">기억에 저장</button><button class="btn sm ghost" data-act="dropSummary">버리기</button></div></div>` : ''}</div>`;
-  const editor = `<div class="pane editor"><div class="ed-head"><button type="button" class="btn sm only-narrow" data-act="toggleTree" aria-controls="tree" aria-expanded="${!!ui.wr.treeOpen}">회차·장면 ${ui.wr.treeOpen ? '▴' : '▾'}</button><input type="text" id="epTitle" value="${esc(e.title)}" aria-label="회차 제목" style="font-weight:700;border:0;background:transparent;font-size:16px;min-width:0;flex:1"><span class="muted small" id="saveState">저장됨</span><button type="button" class="btn sm ghost" data-act="copyEp" title="연재처에 붙여 넣을 형태로 회차 전체 복사">복사</button></div>
-    <div class="editor-scroll">${e.scenes.length ? e.scenes.map((s, i) => `<section class="scene ${s.id === ui.wr.focus ? 'focus' : ''}" data-scene="${esc(s.id)}"><header><b>${i + 1}. 장면</b>${s.meta?.ai?.drafts ? `<span class="chip">AI 초안 ${s.meta.ai.accepted?.length || 0}회 반영</span>` : ''}${s.meta?.hook_type ? `<span class="chip">훅: ${esc(s.meta.hook_type)}</span>` : ''}</header>
+  const editor = `<div class="pane editor"><div class="ed-head"><button type="button" class="btn sm only-narrow" data-act="toggleTree" aria-controls="tree" aria-expanded="${!!ui.wr.treeOpen}">회차·장면 ${ui.wr.treeOpen ? '▴' : '▾'}</button><input type="text" id="epTitle" value="${esc(e.title)}" aria-label="회차 제목" style="font-weight:700;border:0;background:transparent;font-size:16px;min-width:0;flex:1"><span class="muted small" id="saveState">저장됨</span><button type="button" class="btn sm ghost" data-act="copyEp" title="연재처에 붙여 넣을 형태로 회차 전체 복사">복사</button><details class="menu"><summary class="btn sm ghost" aria-label="회차 메뉴">⋯</summary><div class="menu-pop"><button type="button" data-act="versions">이전 버전</button>${episodes.at(-1)?.id === e.id ? '<button type="button" data-act="delEp">이 회차 지우기</button>' : ''}</div></details></div>
+    <div class="editor-scroll">${e.scenes.length ? e.scenes.map((s, i) => `<section class="scene ${s.id === ui.wr.focus ? 'focus' : ''}" data-scene="${esc(s.id)}"><header><b>${i + 1}. 장면</b>${s.meta?.ai?.drafts ? `<span class="chip">AI 초안 ${s.meta.ai.accepted?.length || 0}회 반영</span>` : ''}${s.meta?.hook_type ? `<span class="chip">끝맺음: ${esc(s.meta.hook_type)}</span>` : ''}<span class="grow"></span><details class="menu"><summary class="btn sm ghost" aria-label="${i + 1}번 장면 메뉴">⋯</summary><div class="menu-pop">${i > 0 ? `<button type="button" data-act="moveScene" data-id="${esc(s.id)}" data-d="-1">위로 옮기기</button>` : ''}${i < e.scenes.length - 1 ? `<button type="button" data-act="moveScene" data-id="${esc(s.id)}" data-d="1">아래로 옮기기</button>` : ''}<button type="button" data-act="delScene" data-id="${esc(s.id)}">장면 지우기</button></div></details></header>
       <div class="meta"><input type="text" data-meta="goal" data-id="${esc(s.id)}" value="${esc(s.meta?.goal || '')}" placeholder="장면 목적 (예: 석비의 글자를 확인한다)" aria-label="장면 목적"><details class="more beats" ${(s.text || '').trim() ? '' : 'open'}><summary>비트${s.meta?.beats ? ` ${s.meta.beats.split('\n').filter(Boolean).length}줄` : ''}</summary><textarea rows="3" data-meta="beats" data-id="${esc(s.id)}" placeholder="한 줄에 하나 (누가, 무엇을, 어떻게 끝나는지)" aria-label="비트">${esc(s.meta?.beats || '')}</textarea></details></div>
-      <textarea class="ms" data-text="${esc(s.id)}" spellcheck="false" aria-label="${i + 1}번 장면 본문" placeholder="여기에 직접 쓰거나, 오른쪽 '함께 쓰기'에서 Claude에게 초안을 받아 보세요">${esc(s.text)}</textarea></section>`).join('') : '<div class="card empty"><p>장면이 없어요.</p><button class="btn primary" data-act="newScene">첫 장면 추가</button></div>'}</div>
+      <textarea class="ms" data-text="${esc(s.id)}" spellcheck="false" aria-label="${i + 1}번 장면 본문" placeholder="여기에 직접 쓰거나, 오른쪽 '함께 쓰기'에서 Claude에게 초안을 받아 보세요">${esc(s.text)}</textarea><div data-chips="${esc(s.id)}">${chipsHtml(s)}</div></section>`).join('') : '<div class="card empty"><p>장면이 없어요.</p><button class="btn primary" data-act="newScene">첫 장면 추가</button></div>'}</div>
     <div class="ed-foot"><span id="cnt" title="공백을 뺀 글자 수">${e.scenes.reduce((n, s) => n + nsp(s.text), 0).toLocaleString()}${epTarget() ? ` / ${epTarget().toLocaleString()}` : ''}자</span>${epTarget() ? `<span class="prog grow" style="max-width:160px;margin:0" aria-hidden="true"><i style="width:${Math.min(100, Math.round((e.scenes.reduce((n, s) => n + nsp(s.text), 0) / epTarget()) * 100))}%"></i></span>` : ''}<span class="grow"></span></div></div>`;
   const tabs = [['co', '함께 쓰기'], ['mem', '기억'], ['img', '그림']];
   const right = `<div class="pane rec"><div class="rec-head"><div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button type="button" role="tab" data-act="tab" data-tab="${k}" aria-selected="${ui.wr.tab === k}">${n}</button>`).join('')}</div></div><div class="rec-body" id="recBody">${ui.wr.tab === 'co' ? coPanel() : ui.wr.tab === 'mem' ? memPanel() : imgPanel()}</div></div>`;
-  view.innerHTML = `<div style="margin-top:12px" class="stack"><h1 class="sr">집필 · ${esc(e.title)}</h1><div class="write3">${left}${editor}${right}</div></div>`;
+  view.innerHTML = `<div style="margin-top:12px" class="stack"><h1 class="sr">집필 · ${esc(e.title)}</h1><div class="write3">${left}${editor}${right}</div><div class="mobar"><button type="button" class="btn primary" data-act="mobDraft" id="mobBtn"></button></div></div>`;
   for (const ta of $$('textarea.ms')) autosize(ta);
-  if (ui.wr.tab === 'img') hydrateImages();
+  updateMobar();
+  if (ui.wr.tab === 'img') hydrateImages(); else hydrateImgTags();
   restoreMore();
 }
 
@@ -396,12 +464,23 @@ function updatesLine(m) {
   return [m.장면요약 ? '장면 요약' : '', m.등장?.length ? `등장 ${m.등장.length}명` : '', m.상태변화?.length ? `상태 변화 ${m.상태변화.length}건` : '', m.떡밥?.심음?.length ? `떡밥 ${m.떡밥.심음.length}개 심음` : '', m.떡밥?.회수?.length ? `떡밥 ${m.떡밥.회수.length}개 회수` : '', m.새설정후보?.length ? `새 설정 후보 ${m.새설정후보.length}개` : ''].filter(Boolean).join(' · ');
 }
 
+function mainLabel(mode = autoMode()) {
+  const who = PROV_KO[ui.prov.perTask.write] || 'AI';
+  return { polish: '선택한 부분 다듬기', draft: `${who}에게 장면 초안 받기`, continue: `${who}에게 이어 쓰게 하기`, alternate: `${who}에게 한 단락 받기` }[mode];
+}
+// 폰: 원고 아래로 내려가지 않아도 쓰게 할 수 있게 화면 아래에 버튼 하나를 둔다
+function updateMobar() {
+  const b = $('#mobBtn');
+  if (!b || !ui.wr) return;
+  const w = ui.wr;
+  b.textContent = w.job ? '쓰는 중… 보기 ↓' : w.draft ? '받은 글 보기 ↓' : mainLabel();
+}
+
 function coPanel() {
   const w = ui.wr;
   const s = sceneOf(w.focus);
   if (!s) return '<div class="card empty">장면을 먼저 추가해 주세요.</div>';
   const mode = autoMode();
-  const who = PROV_KO[ui.prov.perTask.write] || 'AI';
   const mockTag = (p) => (p === 'mock' ? ' <span class="tag warn">예시 글</span>' : '');
   let result = '';
   if (w.job) result = jobBox(w.job, `${PROV_KO[w.job.provider] || 'AI'}가 쓰는 중이에요`);
@@ -410,13 +489,15 @@ function coPanel() {
   } else if (w.draft) {
     const m = w.draft.memory || {};
     const line = updatesLine(m);
+    const prev = (w.prevDrafts || []).filter((d) => d.sceneId === w.draft.sceneId);
     result = `<div class="draft"><div class="row"><b>${esc(MODE_KO[w.draft.mode])}${mockTag(w.draft.provider)}</b><span class="muted small">${nsp(w.draft.prose).toLocaleString()}자</span></div>
+      ${prev.length ? `<div class="row small"><span class="muted">앞서 받은 초안</span>${prev.map((d, i) => `<button type="button" class="btn sm" data-act="swapDraft" data-i="${(w.prevDrafts || []).indexOf(d)}">${i + 1}번 보기</button>`).join('')}</div>` : ''}
       ${(w.draft.warnings || []).map((x) => `<p class="errline">▲ ${esc(x.text)}</p>`).join('')}${w.draft.memoryWarning ? `<p class="errline">▲ ${esc(w.draft.memoryWarning)}</p>` : ''}
       <div class="prose">${esc(w.draft.prose)}</div>
       ${line ? `<details class="more"><summary>받아들이면 기억에 들어갈 것: ${esc(line)}</summary><dl class="kvlist" style="margin-top:6px">${m.장면요약 ? `<dt>장면 요약</dt><dd>${esc(m.장면요약)}</dd>` : ''}${m.등장?.length ? `<dt>등장</dt><dd>${esc(m.등장.join(', '))}</dd>` : ''}${m.상태변화?.length ? `<dt>상태 변화</dt><dd>${esc(m.상태변화.map((x) => `${x.이름} ${x.항목}=${x.값}`).join('\n'))}</dd>` : ''}${m.떡밥?.심음?.length ? `<dt>심은 떡밥</dt><dd>${esc(m.떡밥.심음.join(', '))}</dd>` : ''}${m.떡밥?.회수?.length ? `<dt>회수한 떡밥</dt><dd>${esc(m.떡밥.회수.join(', '))}</dd>` : ''}${m.새설정후보?.length ? `<dt>새 설정 후보</dt><dd>${esc(m.새설정후보.map((x) => `${x.종류} ${x.이름}`).join(', '))}</dd>` : ''}${m.확인필요?.length ? `<dt>확인 필요</dt><dd>${esc(m.확인필요.join('\n'))}</dd>` : ''}</dl></details>` :'<p class="small muted">받아들여도 기억에 새로 들어갈 것은 없어요.</p>'}
       <div class="actions"><button class="btn primary" data-act="acceptDraft">받아들이기</button><button class="btn" data-act="redo">다시 쓰기</button><button class="btn ghost" data-act="dropDraft">버리기</button></div></div>`;
   }
-  const label = { polish: '선택한 부분 다듬기', draft: `${who}에게 장면 초안 받기`, continue: `${who}에게 이어 쓰게 하기`, alternate: `${who}에게 한 단락 받기` }[mode];
+  const label = mainLabel(mode);
   const hint = { polish: `선택한 ${(w.sel?.end || 0) - (w.sel?.start || 0)}자를 다듬은 글 두 가지를 받아요.`, draft: s.meta?.beats ? '장면 목적과 비트를 따라 써요.' : '가운데 장면 칸에 목적과 비트를 적으면 그대로 따라 써요.', continue: '장면 끝에서 이어 써요. 본문을 선택하면 다듬기로 바뀌어요.', alternate: '장면 끝에 한 단락만 이어 써요.' }[mode];
   const L = w.length || 0;
   const ledgerLine = w.ledger ? `<p class="muted small">기억 ${w.ledger.total.toLocaleString()}자를 함께 보냈어요.${w.ledger.notes?.length ? ` <span class="errline">${esc(w.ledger.notes.join(' / '))}</span>` : ''}</p>` : '';
@@ -425,11 +506,11 @@ function coPanel() {
     <button class="btn primary big" data-act="draft">${esc(label)}</button>
     <p class="muted small">${esc(hint)}</p>
     <input type="text" id="coReq" value="${esc(w.request || '')}" placeholder="바라는 점 (선택) 예: 대사는 짧게, 긴장감 있게" aria-label="바라는 점">`}
-    ${w.err ? `<p class="errline">${esc(w.err)}</p>` : ''}${w.acceptNote ? `<div class="sugg card"><b>기억을 갱신했어요</b><p class="small">${esc(w.acceptNote)}</p></div>` : ''}
+    ${w.err ? `<p class="errline">${esc(w.err)}</p>` : ''}${w.acceptNote ? `<div class="sugg card"><div class="row"><b class="grow">받아들였어요</b>${w.lastUndo ? `<button type="button" class="btn sm" data-act="undoAccept" data-id="${esc(w.lastUndo)}">되돌리기</button>` : ''}</div><p class="small">${esc(w.acceptNote)}</p></div>` : ''}
     ${ledgerLine}
     <details class="more" data-more="co-adv"><summary>자세히</summary><div class="stack">
       ${['draft', 'continue'].includes(mode) ? `<div class="row small"><label for="coLen">분량</label><select id="coLen"><option value="0" ${!L ? 'selected' : ''}>자동(남은 분량, 약 ${autoLength().toLocaleString()}자)</option>${[1000, 2000, 3000, 4000].map((n) => `<option value="${n}" ${L === n ? 'selected' : ''}>약 ${n.toLocaleString()}자</option>`).join('')}</select></div>` : ''}
-      ${mode !== 'polish' && (s.text || '').trim() ? `<label class="row small"><input type="checkbox" id="coOne" ${w.oneParagraph ? 'checked' : ''}> 한 단락만 받기(번갈아 쓰기)</label>` : ''}
+      ${mode !== 'polish' && (s.text || '').trim() ? `<label class="row small"><input type="checkbox" id="coOne" ${w.oneParagraph ? 'checked' : ''}> 한 단락만 받기(번갈아 쓰기)</label><p class="hint">내가 한 단락, AI가 한 단락씩 주고받으며 써요.</p>` : ''}
       <div><button class="btn sm" data-act="preview">보낼 기억 미리보기</button></div>
       ${w.ledger ? ledgerHtml(w.ledger) : ''}
       <p class="muted small">단축키: Ctrl+Enter 쓰게 하기 · Ctrl+S 저장 · Alt+1/2/3 탭</p>
@@ -443,6 +524,7 @@ function memPanel() {
   const style = b.work.style || {};
   const cards = [...(b.character || []), ...(b.monster || []), ...(b.faction || [])];
   const openThreads = (m.threads || []).filter((t) => !t.resolved_ep);
+  const closedThreads = (m.threads || []).filter((t) => t.resolved_ep);
   const pending = (b.candidates || []).filter((c) => c.status === 'pending');
   const sums = m.summaries?.episodes || {};
   const unsummarized = ui.wr.episodes.filter((x) => x.no && !sums[x.no] && x.id !== ui.wr.ep);
@@ -458,9 +540,13 @@ function memPanel() {
     <div class="card rcard"><b>확인할 것 ${checks.length ? `<span class="tag warn">${checks.length}</span>` : ''}</b>${checks.join('') || '<p class="muted small">지금은 없어요.</p>'}${ui.wr.arcJob ? jobBox(ui.wr.arcJob, '아크 요약 중') : ''}
       ${ui.wr.arcDraft ? `<div class="draft"><input type="text" id="arcTitle" value="${esc(ui.wr.arcDraft.title)}" aria-label="아크 제목"><textarea id="arcText" rows="6" style="width:100%" aria-label="아크 요약">${esc(ui.wr.arcDraft.text)}</textarea><div class="actions"><button class="btn sm primary" data-act="acceptArc">기억에 저장</button><button class="btn sm ghost" data-act="dropArc">버리기</button></div></div>` : ''}</div>
     <details class="more" data-more="mem-adv"><summary>자세히 (떡밥 ${openThreads.length} · 요약 ${Object.keys(sums).length} · 문체)</summary><div class="stack">
-      <div class="rcard"><b>안 거둔 떡밥 ${openThreads.length}개</b>${openThreads.map((t) => `<p class="small">• ${esc(t.title)} <span class="muted">(${t.planted_ep}화)</span></p>`).join('') || '<p class="muted small">없음</p>'}</div>
-      <div class="rcard"><b>최근 상태 변화</b>${(m.stateLog || []).slice(-10).reverse().map((x) => `<p class="small">${x.ep}화 · ${esc(x.name || x.entity)} ${esc(x.field)} = ${esc(x.value)}</p>`).join('') || '<p class="muted small">없음</p>'}</div>
-      <div class="rcard"><b>회차 요약</b>${Object.entries(sums).map(([no, x]) => `<p class="small"><b>${esc(no)}화</b> ${esc(x.text || x)}</p>`).join('') || '<p class="muted small">회차를 끝내면 “회차 요약”을 만들어 두세요. 다음 회차를 쓸 때 기억으로 들어가요.</p>'}</div>
+      <div class="rcard"><b>안 거둔 떡밥 ${openThreads.length}개</b>${openThreads.map((t) => `<div class="row small"><span class="grow">• ${esc(t.title)} <span class="muted">(${t.planted_ep ? `${t.planted_ep}화` : '회차 미정'}${t.due_ep ? ` · ${t.due_ep}화까지` : ''})</span></span><button type="button" class="btn sm" data-act="threadResolve" data-id="${esc(t.id)}">거뒀어요</button></div>`).join('') || '<p class="muted small">없음</p>'}
+        <div class="row small"><input type="text" id="newThread" placeholder="새 떡밥 (예: 석비의 두 번째 글자)" aria-label="새 떡밥" style="flex:1;min-width:0"><button type="button" class="btn sm" data-act="threadAdd">심기</button></div>
+        ${closedThreads.length ? `<details class="more"><summary>거둔 떡밥 ${closedThreads.length}개</summary>${closedThreads.map((t) => `<div class="row small"><span class="grow muted">• ${esc(t.title)} (${t.resolved_ep}화에 거둠)</span><button type="button" class="btn sm ghost" data-act="threadReopen" data-id="${esc(t.id)}">다시 열기</button></div>`).join('')}</details>` : ''}</div>
+      <div class="rcard"><b>상태 기록</b><p class="muted small">AI는 회차마다 인물의 마지막 상태를 기억해요. 틀린 줄은 고치거나 지우세요.</p>${(m.stateLog || []).slice(-12).reverse().map((x) => `<div class="row small"><span class="grow">${x.ep}화 · ${esc(x.name || x.entity)} ${esc(x.field)} = <b>${esc(x.value)}</b>${x.source === 'author' ? ' <span class="muted">(직접)</span>' : ''}</span><button type="button" class="btn sm ghost" data-act="stateEdit" data-i="${x.i}">고치기</button><button type="button" class="x" data-act="stateDel" data-i="${x.i}" aria-label="${esc(x.name || '')} ${esc(x.field)} 기록 지우기">×</button></div>`).join('') || '<p class="muted small">없음</p>'}
+        <div class="row small stateadd"><input type="text" id="stName" placeholder="이름" aria-label="이름" style="width:6em"><select id="stField" aria-label="항목">${['부상', '위치', '등급', '소속', '소지품', '생존', '관계', '비밀'].map((f) => `<option>${f}</option>`).join('')}</select><input type="text" id="stValue" placeholder="값 (예: 회복)" aria-label="값" style="flex:1;min-width:0"><button type="button" class="btn sm" data-act="stateAdd">추가</button></div></div>
+      <div class="rcard"><b>회차 요약</b>${Object.entries(sums).map(([no, x]) => `<div class="row small" style="align-items:flex-start"><p class="grow" style="margin:0"><b>${esc(no)}화</b> ${esc(x.text || x)}</p><button type="button" class="btn sm ghost" data-act="sumEdit" data-no="${esc(no)}">고치기</button></div>`).join('') || '<p class="muted small">회차를 끝내면 “회차 요약”을 만들어 두세요. 다음 회차를 쓸 때 기억으로 들어가요.</p>'}</div>
+      <div class="rcard"><b>최근 받아들인 초안</b>${(m.accepts || []).map((a) => `<div class="row small"><span class="grow">${a.epNo}화 · ${esc(MODE_KO[a.mode] || a.mode)} ${a.chars.toLocaleString()}자 <span class="muted">“${esc(a.head)}…”</span></span>${a.undone ? '<span class="muted">되돌림</span>' : `<button type="button" class="btn sm ghost" data-act="undoAccept" data-id="${esc(a.id)}">되돌리기</button>`}</div>`).join('') || '<p class="muted small">없음</p>'}</div>
       <div class="rcard"><b>아크 요약</b>${(m.summaries?.arcs || []).map((a) => `<p class="small"><b>${a.from}~${a.to}화 ${esc(a.title || '')}</b> ${esc(a.text)}</p>`).join('') || '<p class="muted small">회차 요약이 10개 쌓이면 아크 요약으로 접어 긴 연재에서도 잊지 않게 해요.</p>'}</div>
       <div class="rcard"><b>문체 가이드</b><div class="formgrid"><div><label for="stPov">시점</label><select id="stPov"><option value="">미정</option>${[['first', '1인칭'], ['third_limited', '3인칭 제한'], ['omniscient', '전지']].map(([v, l]) => `<option value="${v}" ${style.pov === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <div><label for="stRules">문체 규칙 <span class="hint">한 줄에 하나</span></label><textarea id="stRules" rows="3">${esc((style.rules || []).join('\n'))}</textarea></div>
@@ -473,6 +559,7 @@ function memPanel() {
 async function loadMem() {
   ui.wr.mem = await api('GET', `/works/${ui.w}/memory`);
   ui.wr.mem.arcNext = (await api('GET', `/works/${ui.w}/memory/arc`)).next;
+  ui.wr.mem.accepts = (await api('GET', `/works/${ui.w}/write/accepts`)).items;
   ui.wr.bible = await api('GET', `/works/${ui.w}/bible`);
   if (ui.wr.tab === 'mem') setRec(memPanel);
 }
@@ -503,9 +590,10 @@ function imgPanel() {
     ${codex ? '' : '<label class="dropzone" id="drop">그림 가져오기: 끌어다 놓거나 눌러서 고르기<input type="file" id="imFile" accept="image/png,image/jpeg,image/webp" hidden></label>'}
     <details class="more" data-more="img-prompt" ${g.prompt ? '' : ''}><summary>프롬프트 보기·고치기</summary><div class="stack"><div class="actions"><button class="btn sm" data-act="imgPrompt">프롬프트 만들기</button>${g.prompt ? '<button class="btn sm ghost" data-act="copyPrompt">복사</button>' : ''}${g.refsNote ? `<span class="muted small">${esc(g.refsNote)}</span>` : ''}</div>${g.prompt ? `<textarea id="imPrompt" rows="8" aria-label="프롬프트">${esc(g.prompt)}</textarea>` : ''}${codex ? '<label class="dropzone" id="drop">직접 그린 그림 가져오기<input type="file" id="imFile" accept="image/png,image/jpeg,image/webp" hidden></label>' : ''}</div></details>
     <div class="thumbs" id="thumbs">${g.images ? g.images.slice().reverse().map((x) => `<button type="button" class="thumb" data-act="imgSel" data-id="${esc(x.id)}" aria-pressed="${g.sel === x.id}"><img alt="${esc(x.title)}" data-img="${esc(x.id)}"><span>${esc(IMG_KINDS[x.kind] || x.kind)} · ${esc(x.title)}</span></button>`).join('') || '<p class="muted small">아직 그림이 없어요.</p>' : '<div class="skel"></div>'}</div>
-    ${sel ? `<div class="card rcard"><b>${esc(sel.title)}</b><div class="mapwrap" id="mapwrap"><img alt="${esc(sel.title)}" data-img="${esc(sel.id)}" ${sel.kind === 'map' ? 'data-act="addPin"' : ''}>${(sel.pins || []).map((p) => `<span class="pin" style="left:${p.x * 100}%;top:${p.y * 100}%">${esc(p.label)}</span>`).join('')}</div>
+    ${sel ? `<div class="card rcard"><b>${esc(sel.title)}</b><div class="mapwrap" id="mapwrap"><img alt="${esc(sel.title)}" data-img="${esc(sel.id)}" ${sel.kind === 'map' ? 'data-act="addPin"' : ''}>${(sel.pins || []).map((p, i) => `<button type="button" class="pin" data-act="pinSel" data-i="${i}" aria-pressed="${g.pin === i}" style="left:${p.x * 100}%;top:${p.y * 100}%">${esc(p.label)}</button>`).join('')}</div>
+      ${sel.kind === 'map' && g.pin != null && sel.pins?.[g.pin] ? `<div class="row small"><b class="grow">핀: ${esc(sel.pins[g.pin].label)}</b>${g.pinMove ? '<span class="muted">지도에서 옮길 자리를 누르세요</span>' : '<button type="button" class="btn sm" data-act="pinMove">옮기기</button>'}<button type="button" class="btn sm ghost" data-act="pinDel">지우기</button></div>` : ''}
       <div class="actions"><button class="btn sm primary" data-act="insertImg" data-id="${esc(sel.id)}">원고에 넣기</button>${sel.refs?.[0] ? `<button class="btn sm" data-act="setPortrait" data-id="${esc(sel.id)}" data-ref="${esc(sel.refs[0])}">대표 그림으로</button>` : ''}</div>
-      ${sel.kind === 'map' ? `<div class="row small"><label for="pinPlace">핀</label><select id="pinPlace">${(ui.wr.bible.world?.places || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><span class="muted">지도를 누르면 그 자리에 꽂아요</span></div>` : ''}
+      ${sel.kind === 'map' ? `<div class="row small"><label for="pinPlace">핀</label><select id="pinPlace">${(ui.wr.bible.world?.places || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><span class="muted">지도를 누르면 그 자리에 꽂아요. 꽂은 핀을 누르면 옮기거나 지울 수 있어요</span></div>` : ''}
       <details class="more"><summary>이 그림의 프롬프트</summary><p class="small" style="white-space:pre-wrap">${esc(sel.prompt)}</p></details></div>` : ''}</div>`;
 }
 
@@ -568,15 +656,18 @@ async function runDraft(extraReq) {
     if (!j) return;
     w.ledger = j.ledger;
     w.job = j;
+    // 다시 쓰기를 눌러도 앞 초안은 버리지 않는다(최근 3개)
+    if (w.draft && !w.draft.alternatives) w.prevDrafts = [w.draft, ...(w.prevDrafts || [])].slice(0, 3);
     w.draft = null;
     setRec(coPanel);
     const done = await waitJob(j.id, (x) => { w.job = x; if (w.tab === 'co') setRec(coPanel); });
-    w.draft = { ...done.result, selection: body.selection };
+    w.draft = { ...done.result, selection: body.selection, sceneId: body.sceneId };
+    if (window.innerWidth < 900) $('#recBody')?.scrollIntoView({ block: 'start' });
   } catch (e) {
     w.err = errText(e);
   } finally {
     w.job = null;
-    if (w.tab === 'co') setRec(coPanel);
+    if (w.tab === 'co') setRec(coPanel); else updateMobar();
   }
 }
 
@@ -584,19 +675,46 @@ async function acceptDraft(prose, mode, selection, memory) {
   const w = ui.wr;
   try {
     await saveNow(); // 방금 친 글이 아직 저장 전이면 먼저 저장한다(안 하면 받아들인 뒤 다시 불러오며 사라진다)
-    const r = await api('POST', `/works/${ui.w}/write/accept`, { ep: w.ep, sceneId: w.focus, mode, prose, memory, selection, provider: w.draft?.provider });
+    // 초안을 받은 장면에 넣는다(그사이 다른 장면을 눌렀어도)
+    const sceneId = w.draft?.sceneId && sceneOf(w.draft.sceneId) ? w.draft.sceneId : w.focus;
+    const r = await api('POST', `/works/${ui.w}/write/accept`, { ep: w.ep, sceneId, mode, prose, memory, selection, provider: w.draft?.provider });
     const u = r.updates;
     w.acceptNote = [u.summary ? '장면 요약' : '', u.characters.length ? `등장 ${u.characters.length}명` : '', u.states ? `상태 변화 ${u.states}건` : '', u.threadsPlanted.length ? `떡밥 ${u.threadsPlanted.length}개 심음` : '', u.threadsResolved.length ? `떡밥 ${u.threadsResolved.length}개 회수` : '', u.candidates.length ? `새 설정 후보 ${u.candidates.length}개` : ''].filter(Boolean).join(' · ') || '원고에 넣었어요';
     if (r.warnings?.length) w.acceptNote += ` / 확인할 것: ${r.warnings.map((x) => x.text).join(' / ')}`;
     w.draft = null;
+    w.prevDrafts = [];
     w.sel = null;
     w.mem = null;
+    w.lastUndo = r.undo;
+    w.focus = sceneId;
     await screenWrite(w.ep);
-    toast('원고에 넣었어요');
+    toast('원고에 넣었어요', r.undo ? { label: '되돌리기', fn: () => undoAccept(r.undo) } : null);
   } catch (e) {
     w.err = errText(e);
     setRec(coPanel);
   }
+}
+
+async function undoAccept(id) {
+  await saveNow();
+  await api('POST', `/works/${ui.w}/write/undo`, { id });
+  if (ui.wr) { ui.wr.acceptNote = ''; ui.wr.lastUndo = null; ui.wr.mem = null; ui.wr.bible = null; }
+  if (ui.wr && location.hash.includes('/write')) await screenWrite(ui.wr.ep);
+  toast('받아들인 초안을 원고와 기억에서 뺐어요');
+}
+
+async function openVersions() {
+  await saveNow();
+  const { versions } = await api('GET', `/works/${ui.w}/episodes/${ui.wr.ep}/versions`);
+  const REASON = { save: '자동 저장', accept: '초안 받기 전', undo: '되돌리기 전', restore: '불러오기 전', delete: '장면 지우기 전', move: '순서 바꾸기 전', deleted: '회차 지우기 전' };
+  const when = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const d = openDialog(`${ui.wr.e.title} · 이전 버전`, versions.length ? `<p class="muted small">10분마다, 그리고 초안을 받거나 장면을 지우기 직전에 자동으로 남아요(최근 50개). 불러와도 지금 원고는 버전으로 남아요.</p><ul class="verlist">${versions.map((v) => `<li><details data-ver="${esc(v.id)}"><summary><b>${esc(when(v.at))}</b> <span class="muted small">${esc(REASON[v.reason] || v.reason)} · ${v.chars.toLocaleString()}자 · 장면 ${v.scenes}개</span></summary><div class="verbody prose small">불러오는 중…</div><button type="button" class="btn sm" data-act="restoreVer" data-id="${esc(v.id)}">이 버전으로 되돌리기</button></details></li>`).join('')}</ul>` : '<p class="muted">아직 남은 버전이 없어요. 글을 쓰다 보면 10분마다 자동으로 남아요.</p>', { wide: true });
+  d.addEventListener('toggle', async (ev) => {
+    const det = ev.target.closest?.('details[data-ver]');
+    if (!det?.open || det.dataset.loaded) return;
+    det.dataset.loaded = '1';
+    try { const v = await api('GET', `/works/${ui.w}/episodes/${ui.wr.ep}/versions/${det.dataset.ver}`); det.querySelector('.verbody').textContent = v.scenes.map((x, i) => `[${i + 1}. 장면]\n${x.text}`).join('\n\n'); } catch (e) { det.querySelector('.verbody').textContent = errText(e); }
+  }, true);
 }
 
 // ---------- 설정집 ----------
@@ -622,24 +740,81 @@ function bibItems(cat) {
 // 빈 분류는 숨긴다. 세계·인물·떡밥·장소는 비어 있어도 늘 보인다
 const BIB_ALWAYS = new Set(['world', 'character', 'thread', 'place']);
 
-function kindOf(id) { return { ch: 'character', fc: 'faction', sy: 'system', mo: 'monster', wd: 'world' }[String(id).slice(0, 2)]; }
+function kindOf(id) { return { ch: 'character', fc: 'faction', sy: 'system', mo: 'monster', wd: 'world', th: 'thread', re: 'relation', ev: 'event', pl: 'place' }[String(id).slice(0, 2)]; }
+const EDIT_HINT = { visual: '그림 프롬프트에 늘 들어가요', note: '자유 메모', planted_ep: '숫자', due_ep: '숫자, 이 회차까지 거둘 예정', resolved_ep: '숫자, 비우면 아직 안 거둠' };
+// 설정집 고치기: 글자·숫자 칸, 한 줄에 하나인 목록, 한 단계 아래 칸까지 모두 고칠 수 있게 만든다
+function editFields(sel, kind) {
+  const out = [];
+  const base = { character: ['name', 'visual', 'note'], monster: ['name', 'visual', 'threat', 'habitat', 'note'], faction: ['name', 'goal', 'note'], system: ['name', 'note'], thread: ['title', 'planted_ep', 'due_ep', 'resolved_ep', 'note'], place: ['name', 'note'], relation: [], event: [], world: [] }[kind] || [];
+  const keys = [...new Set([...base, ...Object.keys(sel)])].filter((k) => !HIDE_KEYS.has(k) && !['links', 'aliases_auto'].includes(k) && !(kind === 'world' && k === 'name'));
+  for (const k of keys) {
+    const v = sel[k];
+    const lab = LABEL[k] || KO[k] || k;
+    if (k.endsWith('_ep')) out.push({ f: k, lab, type: 'num', v: v ?? '' });
+    else if (v === undefined || v === null || typeof v === 'string') out.push({ f: k, lab, type: 'text', v: v ?? '' });
+    else if (typeof v === 'number') out.push({ f: k, lab, type: 'num', v });
+    else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) out.push({ f: k, lab: `${lab} (한 줄에 하나)`, type: 'lines', v: v.join('\n') });
+    else if (v && typeof v === 'object' && !Array.isArray(v)) {
+      for (const [sk, sv] of Object.entries(v)) {
+        const sl = `${lab} · ${LABEL[sk] || KO[sk] || sk}`;
+        if (sv === null || typeof sv === 'string') out.push({ f: `${k}.${sk}`, lab: sl, type: sk.endsWith('_ep') ? 'num' : 'text', v: sv ?? '' });
+        else if (typeof sv === 'number') out.push({ f: `${k}.${sk}`, lab: sl, type: 'num', v: sv });
+        else if (Array.isArray(sv) && sv.every((x) => typeof x === 'string')) out.push({ f: `${k}.${sk}`, lab: `${sl} (한 줄에 하나)`, type: 'lines', v: sv.join('\n') });
+      }
+    }
+  }
+  return out;
+}
 
 function drawBible() {
   const { cat } = ui.bib;
   const items = bibItems(cat);
   const sel = items.find((x) => x.id === ui.bib.sel) || items[0];
-  const editable = sel && kindOf(sel.id) && cat !== 'place';
+  const ekind = sel && (kindOf(sel.id) || (['thread', 'relation', 'event', 'place'].includes(cat) ? cat : null));
+  const editable = !!ekind;
+  const deletable = editable && ekind !== 'world' && sel.slot !== 'hero';
   const fields = sel ? Object.entries(sel).filter(([k, v]) => !HIDE_KEYS.has(k) && !isBlank(v)) : [];
   const show = (v) => showValue(v, nameIndex(ui.bib.b));
   view.innerHTML = `<div style="margin-top:12px"><div class="row"><h1 class="title grow">설정집</h1><a class="btn sm" href="#/w/${esc(ui.w)}/wizard">질문으로 채우기</a></div><div class="lib">
     <aside class="col cats-col" aria-label="분류"><div class="cats">${BIB_CATS.map(([k, n]) => [k, n, bibItems(k).length]).filter(([k, , c]) => c || k === cat || BIB_ALWAYS.has(k)).map(([k, n, c]) => `<button type="button" data-act="bibCat" data-c="${k}" aria-pressed="${cat === k}"><span>${n}</span><span class="muted">${c}</span></button>`).join('')}</div>
-      <div class="stack newcard" style="margin-top:12px"><b class="small" id="newCardLab">새 카드</b><select id="newKind" aria-labelledby="newCardLab"><option value="monster">몬스터</option><option value="character">인물</option><option value="faction">세력</option></select><input type="text" id="newName" placeholder="이름" aria-label="새 카드 이름"><button class="btn sm" data-act="newCard">만들기</button></div></aside>
+      <div class="stack newcard" style="margin-top:12px"><b class="small" id="newCardLab">새 카드</b><select id="newKind" aria-labelledby="newCardLab">${[['character', '인물'], ['monster', '몬스터'], ['faction', '세력'], ['place', '장소'], ['thread', '떡밥']].map(([k, n]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${n}</option>`).join('')}</select><input type="text" id="newName" placeholder="이름" aria-label="새 카드 이름"><button class="btn sm" data-act="newCard">만들기</button></div></aside>
     <section aria-label="카드 목록"><div class="lgrid">${items.map((x) => `<button type="button" class="card lc ${x.ai_filled?.length ? 'aifill' : ''}" data-act="bibSel" data-id="${esc(x.id)}" aria-pressed="${sel?.id === x.id}"><b>${esc(x.name || x.title || x.type || x.id)}${x.ai_filled?.length ? ' <span class="tag">AI 임의 설정</span>' : ''}</b><span class="small">${esc(String(x.goal || x.lack || x.premise || x.note || x.desire?.want || x.source || x.a_to_b || '').slice(0, 80))}</span></button>`).join('') || '<div class="card empty">아직 없어요. 설정 질문이나 집필 중 새 설정 후보에서 생겨요.</div>'}</div></section>
     <aside class="col" id="bibDet" aria-label="카드 상세">${sel ? `<div class="det"><h2 style="font-size:16px">${esc(sel.name || sel.title || sel.id)}</h2>${sel.portrait ? `<img class="portrait" alt="대표 이미지" data-img="${esc(sel.portrait)}">` : ''}
       ${sel.ai_filled?.length ? `<div class="sum aifill"><span class="tag">AI 임의 설정</span><p class="small">AI가 알아서 채운 항목: ${esc(sel.ai_filled.join(', '))}</p>${editable ? `<button class="btn sm" data-act="clearAi" data-id="${esc(sel.id)}">내용 확인하고 확정</button>` : ''}</div>` : ''}
       <dl class="kvlist">${fields.map(([k, v]) => `<dt>${esc(LABEL[k] || KO[k] || k)}</dt><dd>${show(v)}</dd>`).join('')}</dl>
-      ${editable ? `<details><summary class="small">고치기</summary><div class="formgrid" id="bibEdit">${['name', 'visual', 'appearance_hook', 'note', 'goal', 'lack', 'premise', 'threat', 'habitat'].filter((k) => k in sel || ['visual', 'note'].includes(k)).map((k) => `<div><label for="be-${k}">${esc(KO[k] || { visual: '고정 외형(그림용)', threat: '위협 등급', habitat: '서식지' }[k] || k)}</label><textarea id="be-${k}" data-field="${k}" data-orig="${esc(typeof sel[k] === 'string' ? sel[k] : '')}" rows="2">${esc(typeof sel[k] === 'string' ? sel[k] : '')}</textarea></div>`).join('')}<button class="btn sm primary" data-act="saveCard" data-id="${esc(sel.id)}" data-rev="${sel.rev ?? ''}">저장</button></div></details>` : ''}</div>` : ''}</aside></div></div>`;
+      ${editable ? `<details class="more" data-more="bib-edit"><summary>고치기</summary><div class="formgrid" id="bibEdit">${editFields(sel, ekind).map((x, n) => `<div><label for="be-${n}">${esc(x.lab)}${EDIT_HINT[x.f] ? ` <span class="hint">${esc(EDIT_HINT[x.f])}</span>` : ''}</label>${x.type === 'num' ? `<input type="number" min="1" id="be-${n}" data-field="${esc(x.f)}" data-type="num" data-orig="${esc(String(x.v))}" value="${esc(String(x.v))}">` : `<textarea id="be-${n}" data-field="${esc(x.f)}" data-type="${x.type}" data-orig="${esc(String(x.v))}" rows="${String(x.v).length > 80 || x.type === 'lines' ? 3 : 2}">${esc(String(x.v))}</textarea>`}</div>`).join('')}<div class="actions"><button class="btn sm primary" data-act="saveCard" data-id="${esc(sel.id)}" data-kind="${ekind}" data-rev="${sel.rev ?? ''}">저장</button>${deletable ? `<button class="btn sm ghost" data-act="delCard" data-id="${esc(sel.id)}" data-kind="${ekind}">이 카드 지우기</button>` : ''}</div></div></details>` : ''}</div>` : ''}</aside></div></div>`;
+  restoreMore();
   for (const img of $$('img[data-img]')) imageUrl(ui.w, img.dataset.img).then((u) => { img.src = u; }).catch(() => {});
+}
+
+// ---------- 찾기 ----------
+async function screenSearch() {
+  ui.find = ui.find?.w === ui.w ? ui.find : { w: ui.w, q: '', r: null };
+  drawSearch();
+  $('#findQ')?.focus();
+  if (ui.find.q && !ui.find.r) await runSearch();
+}
+function markQ(text, q) {
+  const t = esc(text);
+  const e = esc(q);
+  return e ? t.split(e).join(`<mark>${e}</mark>`) : t;
+}
+function drawSearch() {
+  const f = ui.find;
+  const groups = { scene: '원고', bible: '설정집', summary: '회차 요약' };
+  const res = f.r?.results || [];
+  view.innerHTML = `<div class="home" style="margin-top:12px"><h1 class="title">찾기</h1>
+    <form class="row" id="findForm" role="search"><input type="search" id="findQ" value="${esc(f.q)}" placeholder="인물 이름, 떡밥, 장소, 문장…" aria-label="찾을 말" style="flex:1;min-width:0"><button class="btn primary" type="submit">찾기</button></form>
+    ${f.r ? (res.length ? Object.entries(groups).map(([t, n]) => { const xs = res.filter((x) => x.type === t); return xs.length ? `<section><h2 style="font-size:16px">${n} ${xs.length}</h2><div class="stack">${xs.map((x) => `<button type="button" class="card lc" data-act="findGo" data-i="${res.indexOf(x)}"><b>${esc(x.label)}${x.count > 1 ? ` <span class="muted small">${x.count}곳</span>` : ''}</b><span class="small">${markQ(x.text, f.r.q)}</span></button>`).join('')}</div></section>` : ''; }).join('') : `<p class="muted">“${esc(f.r.q)}”가 들어간 곳이 없어요.</p>`) : '<p class="muted small">원고·설정집·회차 요약에서 찾아요.</p>'}
+    ${f.r?.more ? '<p class="muted small">결과가 많아 앞의 60개만 보여요. 더 길게 적어 보세요.</p>' : ''}</div>`;
+  $('#findForm').addEventListener('submit', (ev) => { ev.preventDefault(); f.q = $('#findQ').value; runSearch(); });
+}
+async function runSearch() {
+  const f = ui.find;
+  if (!f.q.trim()) { f.r = null; drawSearch(); return; }
+  f.r = await api('GET', `/works/${ui.w}/search?q=${encodeURIComponent(f.q)}`);
+  drawSearch();
+  $('#findQ')?.focus();
 }
 
 // ---------- AI 연결 ----------
@@ -810,7 +985,8 @@ const ACT = {
     const at = ui.wr.sel?.id === s.id ? Math.min(ui.wr.sel.end, s.text.length) : s.text.length;
     const md = `\n\n![${img.title}](그림:${img.id})\n\n`;
     s.text = s.text.slice(0, at) + md + s.text.slice(at);
-    if (ta) ta.value = s.text;
+    if (ta) { ta.value = s.text; autosize(ta); }
+    refreshChips(s);
     scheduleSave();
     toast('원고에 그림 자리를 넣었어요');
   },
@@ -820,27 +996,136 @@ const ACT = {
     const sel = ui.wr.img.images.find((i) => i.id === ui.wr.img.sel);
     const place = $('#pinPlace');
     const label = place?.selectedOptions[0]?.textContent || '장소';
-    const pins = [...(sel.pins || []), { place: place?.value || '', label, x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 }];
+    const g = ui.wr.img;
+    const at = { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+    const pins = g.pinMove && sel.pins?.[g.pin] ? sel.pins.map((p, i) => (i === g.pin ? { ...p, ...at } : p)) : [...(sel.pins || []), { place: place?.value || '', label, ...at }];
     const upd = await api('PATCH', `/works/${ui.w}/images/${sel.id}`, { pins });
     Object.assign(sel, upd);
+    g.pinMove = false;
     setRec(imgPanel); hydrateImages();
+  },
+  findGo: (el) => {
+    const x = ui.find.r.results[Number(el.dataset.i)];
+    if (x.type === 'scene') { ui.goScene = x.sceneId; if (ui.wr) ui.wr.ep = x.ep; location.hash = `#/w/${ui.w}/write/${x.ep}`; return; }
+    if (x.type === 'bible') { ui.bib = { ...(ui.bib || {}), cat: x.kind, sel: x.id }; location.hash = `#/w/${ui.w}/bible`; return; }
+    if (ui.wr) ui.wr.tab = 'mem';
+    try { localStorage.setItem('rb-more-mem-adv', '1'); } catch { /* 무시 */ }
+    location.hash = `#/w/${ui.w}/write`;
+  },
+  versions: () => openVersions(),
+  restoreVer: async (el) => {
+    if (!(await ask('이 버전으로 되돌릴까요? 지금 원고도 버전으로 남아요.'))) return;
+    await api('POST', `/works/${ui.w}/episodes/${ui.wr.ep}/versions/${el.dataset.id}/restore`, {});
+    $('dialog.dlg')?.close();
+    await screenWrite(ui.wr.ep);
+    toast('이전 버전으로 되돌렸어요');
+  },
+  delEp: async () => {
+    if (!(await ask(`${ui.wr.e.title}을(를) 지울까요? 이 회차의 요약과 상태 기록도 기억에서 빠져요.`))) return;
+    await saveNow();
+    await api('DELETE', `/works/${ui.w}/episodes/${ui.wr.ep}`);
+    ui.wr.ep = null; ui.wr.mem = null;
+    await screenWrite();
+    toast('회차를 지웠어요');
+  },
+  delScene: async (el) => {
+    const i = ui.wr.e.scenes.findIndex((x) => x.id === el.dataset.id);
+    if (!(await ask(`${i + 1}번 장면을 지울까요? 지운 글은 ⋯ → 이전 버전에서 되살릴 수 있어요.`))) return;
+    await saveNow();
+    await api('DELETE', `/works/${ui.w}/episodes/${ui.wr.ep}/scenes/${el.dataset.id}`);
+    ui.wr.mem = null;
+    await screenWrite(ui.wr.ep);
+    toast('장면을 지웠어요');
+  },
+  moveScene: async (el) => {
+    await saveNow();
+    const ids = ui.wr.e.scenes.map((x) => x.id);
+    const i = ids.indexOf(el.dataset.id); const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api('PUT', `/works/${ui.w}/episodes/${ui.wr.ep}/order`, { order: ids });
+    ui.wr.focus = el.dataset.id;
+    await screenWrite(ui.wr.ep);
+  },
+  rmImg: (el) => {
+    const s = sceneOf(el.dataset.id);
+    if (!s) return;
+    const re = new RegExp(`\\n*!\\[[^\\]]*\\]\\(그림:${el.dataset.img}\\)\\n*`);
+    s.text = s.text.replace(re, '\n\n').replace(/^\n+|\n+$/g, '');
+    const ta = $(`[data-text="${s.id}"]`);
+    if (ta) { ta.value = s.text; autosize(ta); }
+    refreshChips(s);
+    scheduleSave();
+    toast('그림 자리를 뺐어요');
+  },
+  mobDraft: () => {
+    const w = ui.wr;
+    if (w.tab !== 'co') { w.tab = 'co'; drawWrite(); }
+    if (!w.draft && !w.job) runDraft();
+    $('#recBody')?.scrollIntoView({ block: 'start' });
+  },
+  swapDraft: (el) => { const w = ui.wr; const i = Number(el.dataset.i); const d = w.prevDrafts[i]; w.prevDrafts[i] = w.draft; w.draft = d; setRec(coPanel); },
+  undoAccept: (el) => undoAccept(el.dataset.id),
+  threadResolve: async (el) => { await api('PATCH', `/works/${ui.w}/bible/thread/${el.dataset.id}`, { set: { resolved_ep: ui.wr.e.no } }); ui.wr.mem = null; toast(`${ui.wr.e.no}화에서 거둔 떡밥으로 표시했어요`); setRec(memPanel); },
+  threadReopen: async (el) => { await api('PATCH', `/works/${ui.w}/bible/thread/${el.dataset.id}`, { set: { resolved_ep: null } }); ui.wr.mem = null; setRec(memPanel); },
+  threadAdd: async () => { const t = $('#newThread').value.trim(); if (!t) { toast('떡밥 내용을 적어 주세요'); return; } await api('POST', `/works/${ui.w}/bible/thread`, { title: t, planted_ep: ui.wr.e.no }); ui.wr.mem = null; toast('떡밥을 심었어요'); setRec(memPanel); },
+  stateEdit: async (el) => {
+    const x = ui.wr.mem.stateLog.find((y) => y.i === Number(el.dataset.i));
+    const v = await askText('상태 기록 고치기', x.value, { label: `${x.ep}화 · ${x.name || x.entity} ${x.field}` });
+    if (v === null || v.trim() === x.value) return;
+    await api('PATCH', `/works/${ui.w}/memory/state`, { i: x.i, ts: x.ts, value: v });
+    ui.wr.mem = null; toast('고쳤어요'); setRec(memPanel);
+  },
+  stateDel: async (el) => {
+    const x = ui.wr.mem.stateLog.find((y) => y.i === Number(el.dataset.i));
+    if (!(await ask(`${x.ep}화 · ${x.name || x.entity} ${x.field} = ${x.value} 기록을 지울까요?`))) return;
+    await api('PATCH', `/works/${ui.w}/memory/state`, { i: x.i, ts: x.ts, remove: true });
+    ui.wr.mem = null; setRec(memPanel);
+  },
+  stateAdd: async () => {
+    await api('POST', `/works/${ui.w}/memory/state`, { ep: ui.wr.e.no, name: $('#stName').value, field: $('#stField').value, value: $('#stValue').value });
+    ui.wr.mem = null; toast(`${ui.wr.e.no}화 상태로 적었어요`); setRec(memPanel);
+  },
+  sumEdit: async (el) => {
+    const cur = ui.wr.mem.summaries.episodes[el.dataset.no];
+    const v = await askText(`${el.dataset.no}화 요약 고치기`, cur?.text || cur || '', { multiline: true });
+    if (v === null) return;
+    await api('PUT', `/works/${ui.w}/memory/summaries/episodes/${el.dataset.no}`, { text: v });
+    ui.wr.mem = null; toast('요약을 고쳤어요'); setRec(memPanel);
+  },
+  pinSel: (el) => { const g = ui.wr.img; const i = Number(el.dataset.i); g.pin = g.pin === i ? null : i; g.pinMove = false; setRec(imgPanel); hydrateImages(); },
+  pinMove: () => { ui.wr.img.pinMove = true; setRec(imgPanel); hydrateImages(); },
+  pinDel: async () => {
+    const g = ui.wr.img; const sel = g.images.find((i) => i.id === g.sel);
+    const upd = await api('PATCH', `/works/${ui.w}/images/${sel.id}`, { pins: sel.pins.filter((_, i) => i !== g.pin) });
+    Object.assign(sel, upd); g.pin = null; g.pinMove = false; setRec(imgPanel); hydrateImages();
+  },
+  delCard: async (el) => {
+    if (!(await ask('이 카드를 지울까요? 지운 카드는 작품 폴더의 trash에 남아요.'))) return;
+    await api('DELETE', `/works/${ui.w}/bible/${el.dataset.kind}/${el.dataset.id}`);
+    ui.bib.sel = null; if (ui.wr) ui.wr.bible = null;
+    toast('지웠어요'); await screenBible();
   },
   bibCat: (el) => { ui.bib.cat = el.dataset.c; ui.bib.sel = null; drawBible(); },
   bibSel: (el) => { ui.bib.sel = el.dataset.id; drawBible(); },
   clearAi: async (el) => { const k = kindOf(el.dataset.id); await api('PATCH', `/works/${ui.w}/bible/${k}/${el.dataset.id}`, { clearAiFilled: true }); toast('확정했어요'); await screenBible(); },
   saveCard: async (el) => {
     const set = {};
-    // 바뀐 칸만 보낸다. 지운 칸은 빈 값으로 보내 실제로 지운다(이름은 비울 수 없음)
+    const sel = bibItems(ui.bib.cat).find((x) => x.id === el.dataset.id) || {};
+    // 바뀐 칸만 보낸다. 지운 칸은 빈 값으로 보내 실제로 지운다(이름·제목은 비울 수 없음)
     for (const t of $$('#bibEdit [data-field]')) {
-      const v = t.value.trim();
-      if (v === (t.dataset.orig || '').trim()) continue;
-      if (!v && t.dataset.field === 'name') continue;
-      set[t.dataset.field] = v;
+      const raw = t.value.trim();
+      if (raw === (t.dataset.orig || '').trim()) continue;
+      const f = t.dataset.field;
+      if (!raw && ['name', 'title'].includes(f)) continue;
+      const v = t.dataset.type === 'num' ? (raw === '' ? null : Number(raw)) : t.dataset.type === 'lines' ? raw.split('\n').map((x) => x.trim()).filter(Boolean) : raw;
+      if (f.includes('.')) { const [k, sk] = f.split('.'); set[k] = { ...(set[k] || sel[k] || {}), [sk]: v }; } else set[f] = v;
     }
     if (!Object.keys(set).length) { toast('바뀐 내용이 없어요'); return; }
-    try { await api('PATCH', `/works/${ui.w}/bible/${kindOf(el.dataset.id)}/${el.dataset.id}`, { set, rev: el.dataset.rev ? Number(el.dataset.rev) : undefined }); toast('저장했어요'); await screenBible(); } catch (e) { toast(errText(e)); }
+    const kind = el.dataset.kind || kindOf(el.dataset.id);
+    try { await api('PATCH', `/works/${ui.w}/bible/${kind}/${el.dataset.id}`, { set, rev: el.dataset.rev && !['thread', 'relation', 'event', 'place'].includes(kind) ? Number(el.dataset.rev) : undefined }); if (ui.wr) ui.wr.bible = null; toast('저장했어요'); await screenBible(); } catch (e) { toast(errText(e)); }
   },
-  newCard: async () => { try { const c = await api('POST', `/works/${ui.w}/bible/${$('#newKind').value}`, { name: $('#newName').value }); ui.bib.cat = $('#newKind').value; ui.bib.sel = c.id; await screenBible(); } catch (e) { toast(errText(e)); } },
+  newCard: async () => { try { const k = $('#newKind').value; const c = await api('POST', `/works/${ui.w}/bible/${k}`, { name: $('#newName').value, title: $('#newName').value }); ui.bib.cat = k; ui.bib.sel = c.id; if (ui.wr) ui.wr.bible = null; await screenBible(); } catch (e) { toast(errText(e)); } },
   saveSettings: async () => {
     const t = $('#stText').value;
     try {
@@ -879,12 +1164,14 @@ function readImg() {
 }
 
 view.addEventListener('click', (ev) => {
+  for (const m of $$('details.menu[open]')) if (!m.contains(ev.target)) m.open = false;
   // 좁은 화면의 회차·장면 서랍: 바깥을 누르면 닫는다
   if (ui.wr?.treeOpen && $('.write3') && !ev.target.closest('#tree,[data-act="toggleTree"]') && getComputedStyle($('#tree')).position === 'absolute') { ui.wr.treeOpen = false; drawWrite(); return; }
   const el = ev.target.closest('[data-act]');
   if (!el || el.dataset.act === 'check') return;
   if (el.tagName === 'ARTICLE' && ev.target.closest('button,input,label')) return;
   const fn = ACT[el.dataset.act];
+  el.closest('details.menu')?.removeAttribute('open');
   if (fn) { ev.preventDefault(); Promise.resolve(fn(el, ev)).catch((e) => toast(errText(e))); }
 });
 view.addEventListener('change', (ev) => {

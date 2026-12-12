@@ -1,6 +1,8 @@
 // 공동 집필(Claude). 기준: docs/CONCEPT_V3.md 2절과 4.4절.
 // 원고는 chapters/epNNN.md 하나가 진실이고, 장면 경계는 <!-- sc_NNNN --> 마커다.
-import { HttpError, nextIdIn } from './store.mjs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { HttpError, nextIdIn, atomicWrite } from './store.mjs';
 import { extractJson } from './extract.mjs';
 import { validate } from './validate.mjs';
 import { dataBlock, newNonce, systemPrompt } from './prompts.mjs';
@@ -42,22 +44,20 @@ export async function listEpisodes(store, w) {
 }
 
 function checkEp(ep) {
-  if (!EP_RE.test(ep)) throw new HttpError(400, 'BAD_ID', '회차 id 형식이 아닙니다');
+  if (!EP_RE.test(ep)) throw new HttpError(400, 'BAD_ID', '회차 id 형식이 아니에요');
   return ep;
 }
 
 async function readMd(store, w, ep) {
-  const fs = await import('node:fs/promises');
   try {
     return await fs.readFile(store.wp(w, 'chapters', `${checkEp(ep)}.md`), 'utf8');
   } catch (e) {
-    if (e.code === 'ENOENT') throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
+    if (e.code === 'ENOENT') throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
     throw e;
   }
 }
 
 async function writeMd(store, w, ep, doc) {
-  const { atomicWrite } = await import('./store.mjs');
   await atomicWrite(store.wp(w, 'chapters', `${checkEp(ep)}.md`), renderEpisode(doc));
 }
 
@@ -76,7 +76,7 @@ export async function createEpisode(store, w, { title } = {}) {
       // 위저드의 "시작 사건" 장면(sc_0001 등 1화 장면 메타)이 있으면 첫 장면으로 쓴다.
       for (const f of await store.listDir(w, 'scenes')) {
         const meta = await store.readJson(store.wp(w, 'scenes', f));
-        if (meta.ep === 1) scenes.push({ id: meta.id, text: '' });
+        if (meta.ep === 1 && !meta.deleted) scenes.push({ id: meta.id, text: '' });
       }
     }
     const doc = { title: title || `${no}화`, scenes };
@@ -89,7 +89,7 @@ export async function createEpisode(store, w, { title } = {}) {
 
 export async function readEpisode(store, w, ep) {
   const item = (await listEpisodes(store, w)).find((x) => x.id === checkEp(ep));
-  if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
+  if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
   const doc = parseEpisode(await readMd(store, w, ep));
   const scenes = [];
   for (const s of doc.scenes) scenes.push({ ...s, meta: await store.readJson(store.wp(w, 'scenes', `${s.id}.json`), sceneMeta(s.id, item.no)) });
@@ -100,11 +100,13 @@ export async function saveEpisode(store, w, ep, { title, scenes, rev }) {
   return store.withLock(w, async () => {
     const index = await readIndex(store, w);
     const item = index.items.find((x) => x.id === checkEp(ep));
-    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
     if (rev !== undefined && rev !== item.rev) throw new HttpError(409, 'CONFLICT', '다른 곳에서 먼저 고쳤어요. 새로고침한 뒤 다시 시도해 주세요');
-    const cur = parseEpisode(await readMd(store, w, ep));
+    const raw = await readMd(store, w, ep);
+    const cur = parseEpisode(raw);
     const known = new Set(cur.scenes.map((s) => s.id));
-    for (const s of scenes) if (!SC_RE.test(s.id) || !known.has(s.id)) throw new HttpError(400, 'BAD_SCENE', `알 수 없는 장면입니다: ${s.id}`);
+    for (const s of scenes) if (!SC_RE.test(s.id) || !known.has(s.id)) throw new HttpError(400, 'BAD_SCENE', `알 수 없는 장면이에요: ${s.id}`);
+    await snapshotVersion(store, w, ep, raw, 'save');
     await writeMd(store, w, ep, { title: title ?? cur.title, scenes });
     item.rev += 1;
     if (title) item.title = title;
@@ -117,7 +119,7 @@ export async function addScene(store, w, ep, { goal = '', beats = '' } = {}) {
   return store.withLock(w, async () => {
     const index = await readIndex(store, w);
     const item = index.items.find((x) => x.id === checkEp(ep));
-    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
     const work = await store.readJson(store.wp(w, 'work.json'));
     const id = nextIdIn(work, 'sc');
     await store.writeJson(store.wp(w, 'work.json'), work);
@@ -132,7 +134,7 @@ export async function addScene(store, w, ep, { goal = '', beats = '' } = {}) {
 }
 
 export async function updateSceneMeta(store, w, sceneId, patch) {
-  if (!SC_RE.test(sceneId)) throw new HttpError(400, 'BAD_ID', '장면 id 형식이 아닙니다');
+  if (!SC_RE.test(sceneId)) throw new HttpError(400, 'BAD_ID', '장면 id 형식이 아니에요');
   return store.withLock(w, async () => {
     const file = store.wp(w, 'scenes', `${sceneId}.json`);
     const meta = await store.readJson(file);
@@ -266,16 +268,20 @@ export function checkDraft(src, epNo, prose, memory, { flashback = false } = {})
 
 // ---------- 받아들이기와 기억 갱신 ----------
 export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, selection, provider = 'mock' }) {
-  if (!SC_RE.test(sceneId)) throw new HttpError(400, 'BAD_ID', '장면 id 형식이 아닙니다');
+  if (!SC_RE.test(sceneId)) throw new HttpError(400, 'BAD_ID', '장면 id 형식이 아니에요');
   if (typeof prose !== 'string' || !prose.trim()) throw new HttpError(422, 'EMPTY', '받아들일 본문이 없어요');
   return store.withLock(w, async () => {
     const index = await readIndex(store, w);
     const item = index.items.find((x) => x.id === checkEp(ep));
-    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
-    const doc = parseEpisode(await readMd(store, w, ep));
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
+    const raw = await readMd(store, w, ep);
+    const doc = parseEpisode(raw);
     const scene = doc.scenes.find((s) => s.id === sceneId);
-    if (!scene) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없습니다');
+    if (!scene) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없어요');
     const add = prose.trim();
+    const acc = `acc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const before = scene.text;
+    let replaced = null;
     if (mode === 'polish') {
       let { start, end } = selection || {};
       if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > scene.text.length || start > end) throw new HttpError(400, 'BAD_SELECTION', '다듬을 구간이 맞지 않아요. 다시 선택해 주세요');
@@ -287,19 +293,25 @@ export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, 
         start = at;
         end = at + orig.length;
       }
+      replaced = scene.text.slice(start, end);
       scene.text = scene.text.slice(0, start) + add + scene.text.slice(end);
     } else {
       scene.text = scene.text.trim() ? `${scene.text.trimEnd()}\n\n${add}` : add;
     }
+    await snapshotVersion(store, w, ep, raw, 'accept');
     await writeMd(store, w, ep, doc);
     item.rev += 1;
     await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+    // 되돌리기용 기록: 무엇을 바꿨는지 하나하나 적어 둔다
+    const rec = { id: acc, at: new Date().toISOString(), ep, epNo: item.no, sceneId, mode, before, after: scene.text, added: add, replaced, chars: add.length, provider,
+      summaryBefore: null, summaryAt: null, metaBefore: null, chars_added: [], states: 0, planted: [], resolved: [], candidates: [] };
 
     const metaFile = store.wp(w, 'scenes', `${sceneId}.json`);
     const meta = await store.readJson(metaFile, sceneMeta(sceneId, item.no));
     meta.ai = meta.ai || { drafts: 0, accepted: [] };
     meta.ai.drafts += 1;
-    meta.ai.accepted.push({ at: new Date().toISOString(), provider, mode, chars: add.length });
+    rec.metaBefore = { summary: meta.summary, hook_type: meta.hook_type, status: meta.status };
+    meta.ai.accepted.push({ at: new Date().toISOString(), provider, mode, chars: add.length, acc });
     meta.status = 'drafting';
 
     const updates = { summary: false, characters: [], states: 0, threadsPlanted: [], threadsResolved: [], candidates: [] };
@@ -311,15 +323,18 @@ export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, 
         const sumFile = store.wp(w, 'memory/summaries.json');
         const sums = await store.readJson(sumFile, { scenes: {}, episodes: {}, arcs: [] });
         sums.scenes = sums.scenes || {};
-        sums.scenes[sceneId] = { ep: item.no, text: memory.장면요약, at: new Date().toISOString(), source: provider };
+        rec.summaryBefore = sums.scenes[sceneId] ?? null;
+        rec.summaryAt = new Date().toISOString();
+        sums.scenes[sceneId] = { ep: item.no, text: memory.장면요약, at: rec.summaryAt, source: provider };
         await store.writeJson(sumFile, sums);
         meta.summary = memory.장면요약;
         updates.summary = true;
       }
-      for (const n of memory.등장 || []) { const id = idOf(n); if (id && !meta.characters.includes(id)) { meta.characters.push(id); updates.characters.push(n); } }
+      for (const n of memory.등장 || []) { const id = idOf(n); if (id && !meta.characters.includes(id)) { meta.characters.push(id); rec.chars_added.push(id); updates.characters.push(n); } }
       for (const s of memory.상태변화 || []) {
-        await store.appendJsonl(store.wp(w, 'memory/state_log.jsonl'), { ep: item.no, scene: sceneId, entity: idOf(s.이름), name: s.이름, field: s.항목, value: s.값, source: provider, ts: new Date().toISOString() });
+        await store.appendJsonl(store.wp(w, 'memory/state_log.jsonl'), { ep: item.no, scene: sceneId, entity: idOf(s.이름), name: s.이름, field: s.항목, value: s.값, source: provider, ts: new Date().toISOString(), acc });
         updates.states += 1;
+        rec.states += 1;
       }
       if (memory.훅유형) meta.hook_type = memory.훅유형;
       const plant = memory.떡밥?.심음 || [];
@@ -330,12 +345,14 @@ export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, 
         const work = await store.readJson(store.wp(w, 'work.json'));
         for (const title of plant) {
           if (threads.items.some((t) => t.title === title)) continue;
-          threads.items.push({ id: nextIdIn(work, 'th'), title, planted_ep: item.no, due_ep: null, resolved_ep: null, links: [sceneId], note: 'AI 초안에서 심음', ai_filled: [] });
+          const tid = nextIdIn(work, 'th');
+          threads.items.push({ id: tid, title, planted_ep: item.no, due_ep: null, resolved_ep: null, links: [sceneId], note: 'AI 초안에서 심음', ai_filled: [] });
+          rec.planted.push(tid);
           updates.threadsPlanted.push(title);
         }
         for (const title of resolve) {
           const t = threads.items.find((x) => !x.resolved_ep && (x.title === title || x.title.includes(title) || title.includes(x.title)));
-          if (t) { t.resolved_ep = item.no; updates.threadsResolved.push(t.title); }
+          if (t) { t.resolved_ep = item.no; rec.resolved.push(t.id); updates.threadsResolved.push(t.title); }
         }
         await store.writeJson(store.wp(w, 'work.json'), work);
         await store.writeJson(tFile, threads);
@@ -345,15 +362,250 @@ export async function acceptDraft(store, w, { ep, sceneId, mode, prose, memory, 
         const cands = await store.readJson(cFile, { items: [] });
         for (const c of memory.새설정후보) {
           if (cands.items.some((x) => x.name === c.이름 && x.status === 'pending')) continue;
-          cands.items.push({ id: `cand_${Date.now().toString(36)}_${cands.items.length}`, kind: c.종류, name: c.이름, desc: c.설명 || '', ep: item.no, scene: sceneId, status: 'pending' });
+          const cid = `cand_${Date.now().toString(36)}_${cands.items.length}`;
+          cands.items.push({ id: cid, kind: c.종류, name: c.이름, desc: c.설명 || '', ep: item.no, scene: sceneId, status: 'pending' });
+          rec.candidates.push(cid);
           updates.candidates.push(c.이름);
         }
         await store.writeJson(cFile, cands);
       }
     }
+    rec.newSummary = meta.summary;
+    rec.newHook = meta.hook_type;
     await store.writeJson(metaFile, meta);
+    const aFile = store.wp(w, 'memory/accepts.json');
+    const log = await store.readJson(aFile, { items: [] });
+    log.items = [...(log.items || []), rec].slice(-ACCEPT_KEEP);
+    await store.writeJson(aFile, log);
     const warnings = checkDraft(await loadMemorySources(store, w), item.no, add, memory, { flashback: meta.flashback });
-    return { rev: item.rev, scene: { id: sceneId, text: scene.text }, updates, warnings };
+    return { rev: item.rev, scene: { id: sceneId, text: scene.text }, updates, warnings, undo: acc };
+  });
+}
+
+// ---------- 받아들인 초안 되돌리기 ----------
+const ACCEPT_KEEP = 30;
+
+export async function listAccepts(store, w) {
+  const log = await store.readJson(store.wp(w, 'memory/accepts.json'), { items: [] });
+  return (log.items || []).slice().reverse().slice(0, 10).map((x) => ({ id: x.id, at: x.at, ep: x.ep, epNo: x.epNo, sceneId: x.sceneId, mode: x.mode, chars: x.chars, undone: x.undone || null, head: x.added.slice(0, 40) }));
+}
+
+// 받아들인 뒤 사용자가 덧붙여 쓴 글은 살린다. 받아들인 글 자체를 고쳤으면 원고는 건드리지 않고 멈춘다
+export function revertText(cur, e) {
+  if (cur === e.after) return e.before;
+  const add = e.added;
+  const at = cur.indexOf(add);
+  if (at < 0 || cur.indexOf(add, at + 1) >= 0) return null;
+  if (e.mode === 'polish') return cur.slice(0, at) + (e.replaced ?? '') + cur.slice(at + add.length);
+  const pre = cur.slice(0, at).replace(/\n\n$/, '');
+  const post = cur.slice(at + add.length);
+  return pre ? pre + post : post.replace(/^\n+/, '');
+}
+
+export async function undoAccept(store, w, { id }) {
+  return store.withLock(w, async () => {
+    const aFile = store.wp(w, 'memory/accepts.json');
+    const log = await store.readJson(aFile, { items: [] });
+    const e = (log.items || []).find((x) => x.id === id);
+    if (!e) throw new HttpError(404, 'NOT_FOUND', '되돌릴 기록을 찾을 수 없어요. 오래된 기록은 지워져요');
+    if (e.undone) throw new HttpError(409, 'ALREADY_UNDONE', '이미 되돌렸어요');
+    const index = await readIndex(store, w);
+    const item = index.items.find((x) => x.id === e.ep);
+    let sceneOut = null;
+    if (item) {
+      const raw = await readMd(store, w, e.ep);
+      const doc = parseEpisode(raw);
+      const scene = doc.scenes.find((s) => s.id === e.sceneId);
+      if (scene) {
+        const next = revertText(scene.text, e);
+        if (next === null) throw new HttpError(409, 'TEXT_CHANGED', '받아들인 글을 그사이 고쳐서 자동으로 되돌릴 수 없어요. 원고에서 직접 지우거나 "버전"에서 이전 원고를 불러오세요');
+        await snapshotVersion(store, w, e.ep, raw, 'undo');
+        scene.text = next;
+        await writeMd(store, w, e.ep, doc);
+        item.rev += 1;
+        await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+        sceneOut = { id: scene.id, text: scene.text };
+      }
+    }
+    // 기억 되돌리기
+    if (e.summaryAt) {
+      const sumFile = store.wp(w, 'memory/summaries.json');
+      const sums = await store.readJson(sumFile, { scenes: {}, episodes: {}, arcs: [] });
+      if (sums.scenes?.[e.sceneId]?.at === e.summaryAt) {
+        if (e.summaryBefore) sums.scenes[e.sceneId] = e.summaryBefore; else delete sums.scenes[e.sceneId];
+        await store.writeJson(sumFile, sums);
+      }
+    }
+    if (e.states) await rewriteJsonl(store.wp(w, 'memory/state_log.jsonl'), (x) => x.acc !== e.id);
+    if (e.planted.length || e.resolved.length) {
+      const tFile = store.wp(w, 'bible/threads.json');
+      const threads = await store.readJson(tFile, { items: [] });
+      threads.items = threads.items.filter((t) => !e.planted.includes(t.id));
+      for (const t of threads.items) if (e.resolved.includes(t.id) && t.resolved_ep === e.epNo) t.resolved_ep = null;
+      await store.writeJson(tFile, threads);
+    }
+    if (e.candidates.length) {
+      const cFile = store.wp(w, 'memory/candidates.json');
+      const cands = await store.readJson(cFile, { items: [] });
+      cands.items = cands.items.filter((c) => !(e.candidates.includes(c.id) && c.status === 'pending'));
+      await store.writeJson(cFile, cands);
+    }
+    const metaFile = store.wp(w, 'scenes', `${e.sceneId}.json`);
+    const meta = await store.readJson(metaFile, null);
+    if (meta) {
+      if (meta.ai) { meta.ai.accepted = (meta.ai.accepted || []).filter((x) => x.acc !== e.id); meta.ai.drafts = Math.max(0, (meta.ai.drafts || 0) - 1); }
+      meta.characters = (meta.characters || []).filter((c) => !e.chars_added.includes(c));
+      if (e.metaBefore && meta.summary === e.newSummary) meta.summary = e.metaBefore.summary;
+      if (e.metaBefore && meta.hook_type === e.newHook) meta.hook_type = e.metaBefore.hook_type;
+      await store.writeJson(metaFile, meta);
+    }
+    e.undone = new Date().toISOString();
+    await store.writeJson(aFile, log);
+    return { ok: true, rev: item?.rev, scene: sceneOut };
+  });
+}
+
+async function rewriteJsonl(file, keep) {
+  let text;
+  try { text = await fs.readFile(file, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return 0; throw err; }
+  const lines = text.split('\n').filter((l) => l.trim());
+  const out = lines.filter((l) => { try { return keep(JSON.parse(l)); } catch { return true; } });
+  if (out.length !== lines.length) await atomicWrite(file, out.length ? `${out.join('\n')}\n` : '');
+  return lines.length - out.length;
+}
+export { rewriteJsonl };
+
+// ---------- 회차 버전 (자동 저장: 10분에 하나, 받아들이기·되돌리기·삭제 직전엔 항상) ----------
+const VER_KEEP = 50;
+const VER_GAP = 10 * 60 * 1000;
+const VER_RE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_[a-z]+$/;
+const verDir = (store, w, ep) => store.wp(w, 'chapters', 'versions', checkEp(ep));
+const verTime = (name) => Date.parse(name.slice(0, 24).replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z/, 'T$1:$2:$3.$4Z'));
+async function verFiles(dir) {
+  try { return (await fs.readdir(dir)).filter((f) => f.endsWith('.md') && VER_RE.test(f.slice(0, -3))).sort(); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+}
+
+export async function snapshotVersion(store, w, ep, md, reason = 'save') {
+  const dir = verDir(store, w, ep);
+  const files = await verFiles(dir);
+  if (files.length) {
+    if (reason === 'save' && Date.now() - verTime(files.at(-1)) < VER_GAP) return null;
+    if ((await fs.readFile(path.join(dir, files.at(-1)), 'utf8').catch(() => null)) === md) return null;
+  }
+  if (!parseEpisode(md).scenes.some((s) => s.text.trim())) return null; // 빈 원고는 남기지 않는다
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}_${reason}`;
+  await atomicWrite(path.join(dir, `${name}.md`), md);
+  const all = [...files, `${name}.md`];
+  for (const f of all.slice(0, Math.max(0, all.length - VER_KEEP))) await fs.rm(path.join(dir, f), { force: true });
+  return name;
+}
+
+const nsp = (t) => t.replace(/\s/g, '').length;
+
+export async function listVersions(store, w, ep) {
+  checkEp(ep);
+  const dir = verDir(store, w, ep);
+  const out = [];
+  for (const f of (await verFiles(dir)).reverse()) {
+    const doc = parseEpisode(await fs.readFile(path.join(dir, f), 'utf8'));
+    out.push({ id: f.slice(0, -3), at: new Date(verTime(f)).toISOString(), reason: f.slice(25, -3), chars: nsp(doc.scenes.map((s) => s.text).join('')), scenes: doc.scenes.length });
+  }
+  return out;
+}
+
+async function readVersionMd(store, w, ep, vid) {
+  if (!VER_RE.test(String(vid))) throw new HttpError(400, 'BAD_ID', '버전 id 형식이 아니에요');
+  try { return await fs.readFile(path.join(verDir(store, w, ep), `${vid}.md`), 'utf8'); } catch (err) { if (err.code === 'ENOENT') throw new HttpError(404, 'NOT_FOUND', '버전을 찾을 수 없어요'); throw err; }
+}
+
+export async function readVersion(store, w, ep, vid) {
+  const doc = parseEpisode(await readVersionMd(store, w, ep, vid));
+  return { id: vid, at: new Date(verTime(vid)).toISOString(), title: doc.title, scenes: doc.scenes };
+}
+
+export async function restoreVersion(store, w, ep, vid) {
+  return store.withLock(w, async () => {
+    const index = await readIndex(store, w);
+    const item = index.items.find((x) => x.id === checkEp(ep));
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
+    const md = await readVersionMd(store, w, ep, vid);
+    const raw = await readMd(store, w, ep);
+    await snapshotVersion(store, w, ep, raw, 'restore');
+    await writeMd(store, w, ep, parseEpisode(md));
+    item.rev += 1;
+    await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+    return { rev: item.rev };
+  });
+}
+
+// ---------- 장면 지우기·순서 바꾸기, 마지막 회차 지우기 ----------
+export async function deleteScene(store, w, ep, sceneId) {
+  if (!SC_RE.test(sceneId)) throw new HttpError(400, 'BAD_ID', '장면 id 형식이 아니에요');
+  return store.withLock(w, async () => {
+    const index = await readIndex(store, w);
+    const item = index.items.find((x) => x.id === checkEp(ep));
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
+    const raw = await readMd(store, w, ep);
+    const doc = parseEpisode(raw);
+    if (!doc.scenes.some((s) => s.id === sceneId)) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없어요');
+    await snapshotVersion(store, w, ep, raw, 'delete');
+    doc.scenes = doc.scenes.filter((s) => s.id !== sceneId);
+    await writeMd(store, w, ep, doc);
+    item.rev += 1;
+    await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+    // 지운 장면의 요약이 계속 기억에 들어가지 않게 뺀다(장면 메타 파일은 버전 복원을 위해 남긴다)
+    const sumFile = store.wp(w, 'memory/summaries.json');
+    const sums = await store.readJson(sumFile, { scenes: {}, episodes: {}, arcs: [] });
+    if (sums.scenes?.[sceneId]) { delete sums.scenes[sceneId]; await store.writeJson(sumFile, sums); }
+    return { rev: item.rev };
+  });
+}
+
+export async function reorderScenes(store, w, ep, order) {
+  return store.withLock(w, async () => {
+    const index = await readIndex(store, w);
+    const item = index.items.find((x) => x.id === checkEp(ep));
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
+    const raw = await readMd(store, w, ep);
+    const doc = parseEpisode(raw);
+    const ids = doc.scenes.map((s) => s.id);
+    if (!Array.isArray(order) || order.length !== ids.length || new Set(order).size !== ids.length || !order.every((x) => ids.includes(x))) throw new HttpError(400, 'BAD_ORDER', '장면 순서가 맞지 않아요. 새로고침한 뒤 다시 해 주세요');
+    await snapshotVersion(store, w, ep, raw, 'move');
+    doc.scenes = order.map((id) => doc.scenes.find((s) => s.id === id));
+    await writeMd(store, w, ep, doc);
+    item.rev += 1;
+    await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+    return { rev: item.rev };
+  });
+}
+
+// 기억(요약·상태 기록)이 회차 번호에 묶여 있어 마지막 회차만 지운다. 원고는 버전 폴더에 남긴다
+export async function deleteEpisode(store, w, ep) {
+  return store.withLock(w, async () => {
+    const index = await readIndex(store, w);
+    const item = index.items.find((x) => x.id === checkEp(ep));
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
+    if (index.items.some((x) => x.no > item.no)) throw new HttpError(409, 'NOT_LAST', '마지막 회차만 지울 수 있어요. 기억이 회차 번호에 묶여 있어서예요');
+    const raw = await readMd(store, w, ep);
+    const doc = parseEpisode(raw);
+    await snapshotVersion(store, w, ep, raw, 'deleted');
+    const dir = verDir(store, w, ep);
+    await fs.rename(dir, `${dir}-deleted-${Date.now()}`).catch(() => {});
+    await fs.rm(store.wp(w, 'chapters', `${ep}.md`), { force: true });
+    index.items = index.items.filter((x) => x.id !== ep);
+    await store.writeJson(store.wp(w, 'chapters/index.json'), index);
+    const sumFile = store.wp(w, 'memory/summaries.json');
+    const sums = await store.readJson(sumFile, { scenes: {}, episodes: {}, arcs: [] });
+    delete sums.episodes?.[item.no];
+    for (const s of doc.scenes) delete sums.scenes?.[s.id];
+    await store.writeJson(sumFile, sums);
+    await rewriteJsonl(store.wp(w, 'memory/state_log.jsonl'), (x) => x.ep !== item.no);
+    for (const sc of doc.scenes) {
+      const f = store.wp(w, 'scenes', `${sc.id}.json`);
+      const meta = await store.readJson(f, null);
+      if (meta) await store.writeJson(f, { ...meta, deleted: true });
+    }
+    return { ok: true };
   });
 }
 
@@ -374,10 +626,10 @@ function mockDraft({ beats, names, mode, selectionText }) {
 }
 
 export async function prepareDraft(store, w, settings, { ep, sceneId, mode = 'draft', beats = '', request = '', length = 2000, selection, budget }) {
-  if (!['draft', 'continue', 'polish', 'alternate'].includes(mode)) throw new HttpError(400, 'BAD_MODE', '알 수 없는 집필 모드입니다');
+  if (!['draft', 'continue', 'polish', 'alternate'].includes(mode)) throw new HttpError(400, 'BAD_MODE', '알 수 없는 집필 모드예요');
   const episode = await readEpisode(store, w, ep);
   const scene = episode.scenes.find((s) => s.id === sceneId);
-  if (!scene) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없습니다');
+  if (!scene) throw new HttpError(404, 'NOT_FOUND', '장면을 찾을 수 없어요');
   let selectionText = '';
   if (mode === 'polish') {
     const { start, end } = selection || {};
@@ -433,7 +685,7 @@ export async function acceptEpisodeSummary(store, w, { ep, text, events = [] }) 
   return store.withLock(w, async () => {
     const index = await readIndex(store, w);
     const item = index.items.find((x) => x.id === checkEp(ep));
-    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없습니다');
+    if (!item) throw new HttpError(404, 'NOT_FOUND', '회차를 찾을 수 없어요');
     const sumFile = store.wp(w, 'memory/summaries.json');
     const sums = await store.readJson(sumFile, { scenes: {}, episodes: {}, arcs: [] });
     sums.episodes = sums.episodes || {};

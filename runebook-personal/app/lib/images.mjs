@@ -49,7 +49,7 @@ function entityLines(e, stateLog, ep) {
 // 시각 설정집으로 프롬프트를 조립한다. 대표 이미지가 있으면 참조로 함께 넘긴다.
 export function buildImagePrompt({ kind, bible, stateLog = [], summaries = {}, refs = [], sceneId, ep = 1, extra = '' }) {
   const k = KINDS[kind];
-  if (!k) throw Object.assign(new Error('알 수 없는 그림 종류입니다'), { status: 400, code: 'BAD_KIND' });
+  if (!k) throw Object.assign(new Error('알 수 없는 그림 종류예요'), { status: 400, code: 'BAD_KIND' });
   const work = bible.work || {};
   const world = bible.world || {};
   const all = [...(bible.character || []), ...(bible.monster || []), ...(bible.faction || [])];
@@ -82,7 +82,7 @@ async function readIndex(store, w) {
 }
 
 export async function saveImage(store, w, { kind, title, prompt = '', refs = [], sceneId = null, dataBase64, buffer, provider = 'manual', parent = null }) {
-  if (!KINDS[kind]) throw Object.assign(new Error('알 수 없는 그림 종류입니다'), { status: 400, code: 'BAD_KIND' });
+  if (!KINDS[kind]) throw Object.assign(new Error('알 수 없는 그림 종류예요'), { status: 400, code: 'BAD_KIND' });
   if (!buffer && (typeof dataBase64 !== 'string' || !dataBase64)) throw Object.assign(new Error('이미지 파일이 없어요'), { status: 422, code: 'NO_FILE' });
   const buf = buffer || Buffer.from(dataBase64.replace(/^data:[^;]+;base64,/, ''), 'base64');
   if (buf.length > MAX_BYTES) throw Object.assign(new Error('이미지가 15MB를 넘어요'), { status: 413, code: 'TOO_LARGE' });

@@ -108,7 +108,18 @@ try {
   await page.waitForSelector('[data-act="acceptDraft"]', { timeout: 10000 });
   await shot('06-write-draft');
   await page.click('[data-act="acceptDraft"]');
-  await page.waitForSelector('text=기억을 갱신했어요');
+  await page.waitForSelector('text=받아들였어요');
+  // 되돌리기: 받아들인 초안이 원고와 기억에서 빠진다
+  await page.click('.sugg [data-act="undoAccept"]');
+  await page.waitForSelector('text=원고와 기억에서 뺐어요');
+  log('되돌린 뒤 원고 비움:', !(await page.locator('textarea.ms').last().inputValue()).includes('모의 초안'));
+  await page.click('[data-act="draft"]');
+  await page.waitForSelector('[data-act="redo"]', { timeout: 10000 });
+  await page.click('[data-act="redo"]');
+  await page.waitForSelector('[data-act="swapDraft"]', { timeout: 10000 });
+  log('다시 쓰기 뒤 앞 초안 보관:', await page.locator('[data-act="swapDraft"]').count());
+  await page.click('[data-act="acceptDraft"]');
+  await page.waitForSelector('text=받아들였어요');
   const txt = await page.locator('textarea.ms').last().inputValue();
   log('원고에 들어감:', txt.includes('모의 초안'));
   log('글 있는 장면 버튼:', (await page.textContent('[data-act="draft"]')).trim());
@@ -119,7 +130,7 @@ try {
   await page.waitForSelector('[data-act="acceptAlt"]', { timeout: 10000 });
   log('다듬기 대안:', await page.locator('[data-act="acceptAlt"]').count());
   await page.click('[data-act="acceptAlt"] >> nth=0');
-  await page.waitForSelector('text=기억을 갱신했어요');
+  await page.waitForSelector('text=받아들였어요');
   // 회차 요약
   await page.click('[data-act="summarizeEp"]');
   await page.waitForSelector('[data-act="acceptSummary"]', { timeout: 10000 });
@@ -133,6 +144,15 @@ try {
   await wait(300);
   await page.click('details[data-more="mem-adv"] > summary');
   log('회차 요약 저장:', await page.isVisible('.rcard >> text=1화'));
+  await page.fill('#stName', '한도윤');
+  await page.fill('#stValue', '왼팔 부상');
+  await page.click('[data-act="stateAdd"]');
+  await page.waitForSelector('.rcard >> text=왼팔 부상');
+  await page.click('[data-act="stateEdit"] >> nth=0');
+  await page.fill('#dlgIn', '회복');
+  await page.click('dialog [data-ok]');
+  await page.waitForSelector('.rcard b >> text=회복');
+  log('상태 기록 추가·고치기:', true);
   await shot('07-memory');
   // 그림 탭: 수동 가져오기
   await page.click('[data-act="tab"][data-tab="img"]');
@@ -153,6 +173,7 @@ try {
   await page.click('[data-act="insertImg"]');
   await wait(1500);
   log('원고에 그림 자리:', (await page.locator('textarea.ms').last().inputValue()).includes('](그림:im_'));
+  log('그림 미리보기 칩:', await page.locator('.imgchip').count());
   await shot('08-images');
   // AI 연결: 그림 자동 생성 켜기
   await page.click('#gear');
@@ -182,16 +203,60 @@ try {
   await wait(200);
   await shot('10-bible');
   log('설정집 인물 카드:', await page.locator('.lc').count());
+  await page.selectOption('#newKind', 'monster');
   await page.fill('#newName', '석비 수호자');
   await page.click('[data-act="newCard"]');
   await wait(300);
   log('몬스터 카드 생성:', await page.isVisible('text=석비 수호자'));
+  // 떡밥 카드: 만들고 회수 회차 적기
+  await page.selectOption('#newKind', 'thread');
+  await page.fill('#newName', '석비의 두 번째 글자');
+  await page.click('[data-act="newCard"]');
+  await page.waitForSelector('.lc >> text=석비의 두 번째 글자');
+  await page.$eval('details[data-more="bib-edit"]', (d) => { d.open = true; });
+  await page.fill('[data-field="resolved_ep"]', '1');
+  await page.click('[data-act="saveCard"]');
+  await page.waitForSelector('#bibDet >> text=회수 회차');
+  log('떡밥 회수 회차 저장:', true);
+  // 찾기
+  await page.click('#findBtn');
+  await page.fill('#findQ', '석비');
+  await page.press('#findQ', 'Enter');
+  await page.waitForSelector('[data-act="findGo"]');
+  log('찾기 결과:', await page.locator('[data-act="findGo"]').count());
+  await shot('11-search');
+  await page.click('[data-act="findGo"] >> nth=0');
+  await page.waitForSelector('.write3');
+  // 버전·장면 메뉴
+  await page.click('.ed-head details.menu > summary');
+  await page.click('[data-act="versions"]');
+  await page.waitForSelector('dialog.dlg');
+  log('이전 버전 개수:', await page.locator('.verlist li').count());
+  await page.click('.verlist summary >> nth=0');
+  await page.waitForFunction(() => !document.querySelector('.verbody')?.textContent.includes('불러오는 중'));
+  await shot('12-versions');
+  await page.click('dialog [data-close]');
+  await page.click('[data-act="newScene"] >> nth=0');
+  await page.waitForFunction(() => document.querySelectorAll('section.scene').length >= 2);
+  const before = await page.locator('section.scene').count();
+  await page.click('section.scene >> nth=-1 >> details.menu > summary');
+  await page.click('section.scene >> nth=-1 >> [data-act="delScene"]');
+  await page.click('[data-yes]');
+  await page.waitForSelector('text=장면을 지웠어요');
+  log('장면 지우기:', before - (await page.locator('section.scene').count()) === 1);
   // 폰 폭에서 가로 넘침
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goBack();
   await wait(400);
   const ov = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   log('폰 폭 가로 넘침(px):', ov);
+  await page.click('#topnav >> text=집필');
+  await page.waitForSelector('.write3');
+  await wait(300);
+  const ov2 = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (ov2 > 2) errors.push(`overflow ${ov2}px at 390 write`);
+  log('폰 아래 쓰기 버튼:', await page.isVisible('#mobBtn') ? await page.textContent('#mobBtn') : false);
+  await shot('13-phone-write');
   if (ov > 2) errors.push(`overflow ${ov}px at 390`);
 } catch (e) {
   errors.push(`step failed: ${e.message.split('\n')[0]}`);
