@@ -19,7 +19,7 @@ const srv = await startServer({ port: 0, data, questionsDir, mockDelay: 30, imag
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const errors = [];
 const log = (...a) => console.log(...a);
-const browser = await chromium.launch(fs.access('/opt/pw-browsers/chromium-1194/chrome-linux/chrome').then ? {} : {});
+const browser = await chromium.launch();
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
